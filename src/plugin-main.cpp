@@ -30,7 +30,6 @@
 #include "voice-command-multilingual.hpp"
 
 OBS_DECLARE_MODULE()
-OBS_MODULE_USE_DEFAULT_LOCALE("model600", "en-US")
 
 // Adapters implemented in audio-filter.cpp.
 extern "C" void m600_register_filters(bool pro_edition);

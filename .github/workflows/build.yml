@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  # The OBS release the packages are tested in (official builds, SHA-256 pinned).
+  OBS_LATEST: "33.0.3"
+  OBS_LATEST_SHA_MACOS: 92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8
+  OBS_LATEST_SHA_WINDOWS: 18a68c325adbda6f6082d5281021a8d1e35a6432842800618e8690b71925c107
+
 jobs:
   linux:
     name: Linux (${{ matrix.edition }})
@@ -174,6 +180,28 @@ jobs:
           fi
           # The Windows runner image no longer ships unzip.
           if [ "$RUNNER_OS" = "Windows" ]; then 7z l "dist/$name.zip"; else unzip -l "dist/$name.zip"; fi
+
+      # The plug-in is built against an older SDK on purpose: OBS 32+ rejects
+      # plug-ins made with a newer libobs than its own, so one build has to
+      # cover every supported version. This proves it on the current release.
+      - name: Run in the official OBS Studio ${{ env.OBS_LATEST }}
+        shell: bash
+        run: |
+          base="https://github.com/obsproject/obs-studio/releases/download/$OBS_LATEST/OBS-Studio-$OBS_LATEST"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            curl -fsSL -o obs.dmg "$base-macOS-Apple.dmg"
+            echo "$OBS_LATEST_SHA_MACOS  obs.dmg" | shasum -a 256 -c
+            hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/obs-dmg" obs.dmg
+            app="$RUNNER_TEMP/OBS.app"
+            cp -R "$RUNNER_TEMP/obs-dmg/OBS.app" "$app"
+            hdiutil detach -quiet "$RUNNER_TEMP/obs-dmg"
+          else
+            curl -fsSL -o obs.zip "$base-Windows-x64.zip"
+            echo "$OBS_LATEST_SHA_WINDOWS  obs.zip" | sha256sum -c
+            app="$(cygpath -m "$RUNNER_TEMP")/obs"
+            7z x -y "-o$app" obs.zip > /dev/null
+          fi
+          python3 tools/ci/run_in_obs.py "$app" pkg "$OBS_LATEST" ${{ matrix.edition == 'pro' && 5 || 4 }}
 
       - name: Render GUI samples
         if: matrix.edition == 'pro'

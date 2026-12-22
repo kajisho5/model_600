@@ -14,6 +14,7 @@ Mac 向けの配布物は **Developer ID 署名 ＋ Apple の公証（notarizati
 
 1. `release-mac.yml` の `build` と `products` を実際のビルド構成に合わせる
    - 今の構成：OBS プラグイン（CMake ＋ Qt6 ＋ OBS 31.1.1 SDK）、Universal（`arm64;x86_64`）、macOS 12.0 以上
+   - OBS の対応：31 以降。SDK は 31.1.1 のまま上げない（OBS 32 以降は、自分より新しい SDK で作ったプラグインを読み込まない。33 の SDK にすると 31・32 で使えなくなる）。新しい OBS が出たら `build.yml` の `OBS_LATEST` と 2 つの SHA-256 を変え、公式の OBS での起動テスト（`tools/ci/run_in_obs.py`）が通ることを確認する
    - `build: bash tools/ci/build_macos_release.sh` → 成果物は `dist-mac/model600.plugin`（Pro 版。音声モデルと THIRD_PARTY_NOTICES.md を Contents/Resources に同梱）と `dist-mac/MODEL 600 Installer.app`（プラグインを OBS のプラグインフォルダへコピーするアプリ。`packaging/macos/installer/`）
    - dmg の窓（背景・アイコン位置・ボリュームアイコン）は `packaging/macos/dmg/settings.py`（dmgbuild）。設計は `docs/design/dmg/DMG_DESIGN.md`。runway の `dmg_settings` 入力に渡すと dmgbuild で窓のレイアウト付きの dmg になる（2026/10/30 に runway へ入れた。渡さなければ `hdiutil` で窓の設定なし）
    - ビルドを変えたら `build.yml` の `macos-release` ジョブ（同じスクリプトを Xcode 26 で実行）が通ることを確認する
