@@ -67,7 +67,7 @@
 <text x="664" y="502" font-size="13" fill="#A9C6C7" font-weight="500" text-anchor="start" letter-spacing="0" >先読み</text>
 <text x="664" y="526" font-size="17" fill="#F2F7F5" font-weight="700" text-anchor="start" letter-spacing="0" >1.5 ms</text>
 <text x="872" y="502" font-size="13" fill="#A9C6C7" font-weight="500" text-anchor="start" letter-spacing="0" >形式</text>
-<text x="872" y="526" font-size="17" fill="#F2F7F5" font-weight="700" text-anchor="start" letter-spacing="0" >48 kHz  2 ch</text>
+<text x="872" y="526" font-size="17" fill="#F2F7F5" font-weight="700" text-anchor="start" letter-spacing="0" >48 kHz 2 ch</text>
 <text x="40" y="602" font-size="15" fill="#F2F7F5" font-weight="700" text-anchor="start" letter-spacing="0" >場面</text>
 <rect x="92" y="576" width="304" height="40" rx="17" fill="#24505A" />
 <text x="130" y="601.04" font-size="14" fill="#A9C6C7" font-weight="500" text-anchor="middle" letter-spacing="0" >FPS</text>

@@ -66,7 +66,7 @@
 <text x="1062" y="372" font-size="14" fill="#F2F7F5" font-weight="700" text-anchor="end" letter-spacing="0" >−8.2 dB</text>
 <rect x="40" y="428" width="200" height="36" rx="17" fill="#24505A" />
 <text x="140" y="450.68" font-size="13" fill="#F2F7F5" font-weight="700" text-anchor="middle" letter-spacing="0" >加工前の音と比べる</text>
-<text x="264" y="451" font-size="13" fill="#A9C6C7" font-weight="500" text-anchor="start" letter-spacing="0" >先読み 1.5 ms   48 kHz   2 ch</text>
+<text x="264" y="451" font-size="13" fill="#A9C6C7" font-weight="500" text-anchor="start" letter-spacing="0" >先読み 1.5 ms  48 kHz  2 ch</text>
 <text x="706" y="451" font-size="13" fill="#A9C6C7" font-weight="500" text-anchor="end" letter-spacing="0" >押している間だけ</text>
 <rect x="722" y="422" width="162" height="44" rx="17" fill="#24505A" />
 <text x="803" y="449.76" font-size="16" fill="#F2F7F5" font-weight="700" text-anchor="middle" letter-spacing="0" >ピー音</text>

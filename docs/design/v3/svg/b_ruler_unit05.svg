@@ -147,4 +147,4 @@
 <text x="829" y="591.04" font-size="14" fill="#1D2429" font-weight="700" text-anchor="middle" letter-spacing="0" >モノラルで確認</text>
 <rect x="914" y="566" width="146" height="40" rx="18" fill="#F8FAFB" />
 <text x="987" y="591.04" font-size="14" fill="#1D2429" font-weight="700" text-anchor="middle" letter-spacing="0" >表示をリセット</text>
-<text x="40" y="638" font-size="13" fill="#56616A" font-weight="500" text-anchor="start" letter-spacing="0" >48 kHz  2 ch  先読み 1.5 ms</text></svg>
+<text x="40" y="638" font-size="13" fill="#56616A" font-weight="500" text-anchor="start" letter-spacing="0" >48 kHz 2 ch 先読み 1.5 ms</text></svg>

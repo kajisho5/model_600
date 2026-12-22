@@ -39,6 +39,7 @@ class Svg:
 
     def text(self, x, y, s, size, fill, weight=500, anchor="start", sp=0, extra=""):
         s = str(s).replace("&", "&amp;").replace("<", "&lt;").replace("-", "\u2212") if isinstance(s, (int, float)) or _num(s) else str(s)
+        s = s.replace("  ", "\u2002")   # 連続した空白は詰められるので、幅のある空白に替える
         self.add(f'<text x="{x:g}" y="{y:g}" font-size="{size}" fill="{fill}" font-weight="{weight}" text-anchor="{anchor}" '
                  f'letter-spacing="{sp}" {extra}>{s}</text>')
 

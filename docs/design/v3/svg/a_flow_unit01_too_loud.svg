@@ -69,6 +69,6 @@
 <text x="780" y="416.68" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" >ラジオ</text>
 <rect x="852" y="395" width="216" height="34" rx="6" fill="#343B45" />
 <text x="960" y="416.68" font-size="13" fill="#F1F3F5" font-weight="700" text-anchor="middle" letter-spacing="0" >加工前の音と比べる</text>
-<text x="32" y="460" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="start" letter-spacing="0" >片耳マイク救済  オン</text>
-<text x="186" y="460" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="start" letter-spacing="0" >先読み  1.5 ms</text>
-<text x="1068" y="460" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >48 kHz  2 ch</text></svg>
+<text x="32" y="460" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="start" letter-spacing="0" >片耳マイク救済 オン</text>
+<text x="186" y="460" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="start" letter-spacing="0" >先読み 1.5 ms</text>
+<text x="1068" y="460" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >48 kHz 2 ch</text></svg>
