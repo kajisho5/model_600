@@ -33,7 +33,7 @@ def jis_level1_kanji():
 def source_chars():
     chars = set()
     # UI-facing sources only (the voice dictionary's KO/ZH words never render).
-    ui_files = ["custom-ui-dialog.cpp", "custom-ui-dialog.hpp", "audio-filter.cpp", "plugin-main.cpp"]
+    ui_files = ["custom-ui-dialog.cpp", "custom-ui-dialog.hpp", "flow-ui.cpp", "audio-filter.cpp", "plugin-main.cpp"]
     for path in (os.path.join(ROOT, "src", n) for n in ui_files):
         with open(path, encoding="utf-8", errors="ignore") as f:
             chars.update(f.read())

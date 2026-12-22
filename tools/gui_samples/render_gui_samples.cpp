@@ -12,9 +12,7 @@
 #include "dsp-core.hpp"
 #include "shared-state.hpp"
 #include "ui-theme.hpp"
-#include "ui-widgets.hpp"
 
-#include <QAbstractButton>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -31,6 +29,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <memory>
 #include <random>
 #include <vector>
 
@@ -42,7 +41,7 @@ namespace {
 
 QString g_out;
 int g_count = 0;
-constexpr int kExpected = 15;
+constexpr int kExpected = 23;
 
 void pump(int ms = 80) {
     for (int i = 0; i < ms / 10; ++i) { QApplication::processEvents(); QThread::msleep(10); }
@@ -92,19 +91,90 @@ void run(Engine& e, int nch, float seconds, Fn fn) {
     }
 }
 
-template <typename T>
-T* child(QWidget* root, const char* name) { return root->findChild<T*>(QString::fromLatin1(name)); }
+// Speaking comes in phrases with pauses; syllables make the level move.
+float phrase(float t, float offset) {
+    static const float gaps[][2] = {{3.6f, 4.6f}, {8.9f, 9.7f}, {13.4f, 14.9f}, {18.6f, 19.3f}};
+    const float u = std::fmod(t + offset, 21.0f);
+    for (const auto& g : gaps) if (u > g[0] && u < g[1]) return 0.0f;
+    const float syllable = 0.55f + 0.45f * std::sin(kTwoPi * 3.7f * t) * std::sin(kTwoPi * 0.9f * t + offset);
+    return syllable * (0.8f + 0.2f * std::sin(kTwoPi * 0.31f * t + offset));
+}
 
-void console_shot(Engine& e, SharedBus& bus, bool director, UiLang lang, const QString& name,
-                  int w, const std::function<void(StudioConsole&)>& prep = {}) {
-    (void)w;   // The v2 faceplates have a fixed size per unit.
-    StudioConsole con(&e, &bus, director, true);
-    con.set_language(lang);
-    con.show();
-    if (prep) prep(con);
-    QMetaObject::invokeMethod(&con, "refresh");
-    save(&con, name);
-    con.hide();
+// All five units on the shared bus, fed for a little more than the 20 seconds
+// the consoles show. Consoles are read on the same clock as the sound.
+struct World {
+    SharedBus bus[5];
+    std::unique_ptr<Engine> e[5];
+    Gen mic, call, rnd;
+    bool shout = false, silent = false, no_bgm = false, out_of_phase = false;
+    std::vector<StudioConsole*> watch;
+
+    World() {
+        const Mode modes[5] = {MODE_VOICE, MODE_COLLAB, MODE_GAME, MODE_BGM, MODE_DIRECTOR};
+        for (int k = 0; k < 5; ++k) {
+            e[k] = std::make_unique<Engine>(modes[k]);
+            e[k]->attach_bus(&bus[k]);
+            e[k]->prepare(48000.0f, 2);
+        }
+        e[0]->params().input_gain_db.store(6.0f);
+    }
+    void play(float seconds) {
+        const Mode modes[5] = {MODE_VOICE, MODE_COLLAB, MODE_GAME, MODE_BGM, MODE_DIRECTOR};
+        for (int k = 0; k < 5; ++k) if (!(no_bgm && k == 3)) { bus[k].open(modes[k]); if (k < 4) bus[k].push_trim(modes[k], 0.0f); }
+        constexpr int N = 480;
+        std::vector<float> l(N), r(N), ml(N), mr(N);
+        for (int b = 0; b < static_cast<int>(seconds * 100.0f); ++b) {
+            std::fill(ml.begin(), ml.end(), 0.0f);
+            std::fill(mr.begin(), mr.end(), 0.0f);
+            for (int k = 0; k < 5; ++k) {
+                if (no_bgm && k == 3) continue;
+                for (int i = 0; i < N; ++i) {
+                    const float t = static_cast<float>(b * N + i) / 48000.0f;
+                    auto& x = l[static_cast<std::size_t>(i)];
+                    auto& y = r[static_cast<std::size_t>(i)];
+                    if (k == 0) {
+                        const float amp = shout && t > seconds * 0.55f ? 0.5f : 0.075f;
+                        x = y = silent ? 0.0f : mic.voice(amp) * phrase(t, 0.0f) + mic.noise(0.0004f);
+                    } else if (k == 1) {
+                        x = y = call.voice(0.06f) * phrase(t, 9.0f) + call.noise(0.0004f);
+                    } else if (k == 2) {
+                        const float since = std::fmod(t, 4.3f);
+                        const float level = 0.035f + 0.55f * std::exp(-since * 3.2f);
+                        x = rnd.noise(level); y = rnd.noise(level);
+                    } else if (k == 3) {
+                        const float beat = 0.75f + 0.25f * std::sin(kTwoPi * 1.9f * t);
+                        x = beat * (0.10f * std::sin(kTwoPi * 220.0f * t) + 0.07f * std::sin(kTwoPi * 1330.0f * t));
+                        y = beat * (0.10f * std::sin(kTwoPi * 220.0f * t + 0.6f) + 0.07f * std::sin(kTwoPi * 1330.0f * t));
+                    } else {
+                        x = ml[static_cast<std::size_t>(i)];
+                        y = out_of_phase ? -x : mr[static_cast<std::size_t>(i)];
+                    }
+                }
+                float* ptr[2] = {l.data(), r.data()};
+                e[k]->process_block(ptr, 2, N);
+                for (int i = 0; i < N; ++i) {
+                    ml[static_cast<std::size_t>(i)] += l[static_cast<std::size_t>(i)] * (out_of_phase ? 1.6f : 0.8f);
+                    mr[static_cast<std::size_t>(i)] += r[static_cast<std::size_t>(i)] * 0.8f;
+                }
+            }
+            if (b % 3 == 0) for (auto* c : watch) c->refresh_at(b * 10);
+        }
+    }
+};
+
+struct Shot { const char* name; int unit; UiLang lang; std::function<void(StudioConsole&)> prep; };
+
+void shoot(World& w, const std::vector<Shot>& shots, float seconds = 26.0f) {
+    std::vector<std::unique_ptr<StudioConsole>> cons;
+    for (const Shot& s : shots) {
+        cons.push_back(std::make_unique<StudioConsole>(w.e[s.unit].get(), &w.bus[s.unit], s.unit == 4, true));
+        cons.back()->set_language(s.lang);
+        if (s.prep) s.prep(*cons.back());
+        w.watch.push_back(cons.back().get());
+    }
+    w.play(seconds);
+    for (std::size_t i = 0; i < shots.size(); ++i) save(cons[i].get(), QString::fromLatin1(shots[i].name));
+    w.watch.clear();
 }
 
 // OBS draws its own filter dialog; this is an approximation for documentation.
@@ -186,59 +256,43 @@ int main(int argc, char** argv) {
     QDir().mkpath(g_out);
     Gen gen;
 
-    // ---- Units 01-05 with live audio so the bus carries real telemetry ----
-    SharedBus bus_v, bus_c, bus_g, bus_b, bus_d;
-    bus_v.open(MODE_VOICE); bus_c.open(MODE_COLLAB); bus_g.open(MODE_GAME);
-    bus_b.open(MODE_BGM); bus_d.open(MODE_DIRECTOR);
-    Engine voice(MODE_VOICE), collab(MODE_COLLAB), game(MODE_GAME), bgm(MODE_BGM), director(MODE_DIRECTOR);
-    voice.attach_bus(&bus_v); collab.attach_bus(&bus_c); game.attach_bus(&bus_g);
-    bgm.attach_bus(&bus_b); director.attach_bus(&bus_d);
-    for (Engine* e : {&voice, &collab, &game, &bgm, &director}) e->prepare(48000.0f, 2);
-    voice.params().input_gain_db.store(3.5f);
-
-    auto music = [](int i, float& l, float& r) {
-        const float t = static_cast<float>(i) / 48000.0f;
-        l = 0.22f * std::sin(kTwoPi * 220.0f * t) + 0.12f * std::sin(kTwoPi * 330.0f * t);
-        r = 0.22f * std::sin(kTwoPi * 220.0f * t + 0.6f) + 0.12f * std::sin(kTwoPi * 440.0f * t);
-    };
-    run(voice, 2, 4.0f, [&](int, float& l, float& r) { l = gen.voice(0.11f); r = l; });
-    run(collab, 2, 4.0f, [&](int, float& l, float& r) { l = gen.voice(0.06f); r = l; });
-    run(game, 2, 4.0f, [&](int i, float& l, float& r) {
-        const float burst = (i % 24000) < 900 ? 0.8f : 0.05f;
-        l = gen.noise(burst); r = gen.noise(burst);
-    });
-    run(bgm, 2, 4.0f, music);
-    run(director, 2, 6.0f, [&](int i, float& l, float& r) {
-        const float t = static_cast<float>(i) / 48000.0f;
-        const float v = gen.voice(0.143f);
-        l = v + 0.072f * std::sin(kTwoPi * 220.0f * t);
-        r = v + 0.072f * std::sin(kTwoPi * 220.0f * t + 0.6f);
-    });
-    // Re-run voice last so its bus-derived flags reflect the full mix.
-    run(voice, 2, 1.0f, [&](int, float& l, float& r) { l = gen.voice(0.11f); r = l; });
-    std::printf("director integrated LUFS = %.1f\n", static_cast<double>(director.telemetry().lufs_i.load()));
     std::printf("Rendering GUI samples into %s\n", g_out.toUtf8().constData());
-
-    console_shot(voice, bus_v, false, UiLang::JA, QStringLiteral("01_console_unit01_ja.png"), 560);
-    console_shot(voice, bus_v, false, UiLang::EN, QStringLiteral("02_console_unit01_en.png"), 560);
-    voice.telemetry().hint_bgm_misplug.store(1);
-    console_shot(voice, bus_v, false, UiLang::JA, QStringLiteral("03_console_unit01_states.png"), 560, [](StudioConsole& c) {
-        c.set_update_available(QStringLiteral("1.1.0"));
-        // Meter switch on GR: the window shows the limiter's gain reduction.
-        if (auto* sw = child<QAbstractButton>(&c, "toggle_meter")) sw->click();
-    });
-    voice.telemetry().hint_bgm_misplug.store(0);
-    console_shot(collab, bus_c, false, UiLang::JA, QStringLiteral("04_console_unit02_collab.png"), 560);
-    console_shot(game, bus_g, false, UiLang::JA, QStringLiteral("05_console_unit03_game.png"), 560);
-    console_shot(bgm, bus_b, false, UiLang::JA, QStringLiteral("06_console_unit04_bgm.png"), 560);
-    console_shot(director, bus_d, true, UiLang::JA, QStringLiteral("07_console_director_ja.png"), 1120);
-    console_shot(director, bus_d, true, UiLang::EN, QStringLiteral("08_console_director_en.png"), 1120);
-    console_shot(voice, bus_v, false, UiLang::JA, QStringLiteral("09_mini_unit01.png"), 560, [](StudioConsole& c) {
-        c.set_compact(true);
-    });
-    console_shot(director, bus_d, true, UiLang::JA, QStringLiteral("10_mini_director.png"), 1120, [](StudioConsole& c) {
-        c.set_compact(true);
-    });
+    const auto compact = [](StudioConsole& c) { c.set_compact(true); };
+    const UiLang JA = UiLang::JA, EN = UiLang::EN;
+    {
+        World w;
+        w.bus[4].open(MODE_DIRECTOR);
+        shoot(w, {{"01_console_unit01_ja.png", 0, JA, {}}, {"02_console_unit01_en.png", 0, EN, {}},
+                  {"04_console_unit02_collab.png", 1, JA, {}}, {"05_console_unit03_game.png", 2, JA, {}},
+                  {"06_console_unit04_bgm.png", 3, JA, {}}, {"07_console_director_ja.png", 4, JA, {}},
+                  {"08_console_director_en.png", 4, EN, {}}, {"09_mini_unit01.png", 0, JA, compact},
+                  {"10_mini_director.png", 4, JA, compact}, {"18_console_unit02_en.png", 1, EN, {}},
+                  {"19_console_unit03_en.png", 2, EN, {}}, {"20_console_unit04_en.png", 3, EN, {}}});
+    }
+    {   // Too loud, not connected, out of phase.
+        World w;
+        w.shout = w.no_bgm = w.out_of_phase = true;
+        w.e[0]->params().input_gain_db.store(12.0f);
+        shoot(w, {{"16_console_unit01_too_loud.png", 0, JA, {}}, {"21_console_director_trouble.png", 4, JA, {}},
+                  {"23_mini_too_loud.png", 0, JA, compact}});
+    }
+    {
+        World w;
+        w.silent = true;
+        w.e[3]->params().bgm_safe_mode.store(1);
+        shoot(w, {{"17_console_unit01_no_sound.png", 0, JA, {}}, {"22_console_unit04_singing.png", 3, JA, {}}});
+    }
+    {   // Music plugged into the voice unit, and an update.
+        World w;
+        StudioConsole con(w.e[0].get(), &w.bus[0], false, true);
+        con.set_update_available(QStringLiteral("1.1.0"));
+        w.watch.push_back(&con);
+        w.play(26.0f);
+        w.e[0]->telemetry().hint_bgm_misplug.store(1);
+        con.refresh_at(26000);
+        save(&con, QStringLiteral("03_console_unit01_states.png"));
+        w.watch.clear();
+    }
 
     // Calibration modal states (driven by real calibrator runs).
     auto calib_shot = [&](const QString& name, float seconds, auto signal) {
@@ -247,15 +301,17 @@ int main(int argc, char** argv) {
         CalibrationDialog dlg(&e, UiLang::JA);
         dlg.show();                                  // Starts the 10 s measurement.
         pump();
-        run(e, 2, seconds, signal);
-        QMetaObject::invokeMethod(&dlg, "tick");
+        for (int step = 0; step < static_cast<int>(seconds * 25.0f); ++step) {   // The dialog reads the level as it goes.
+            run(e, 2, 0.04f, [&](int i, float& l, float& r) { signal(step * 1920 + i, l, r); });
+            QMetaObject::invokeMethod(&dlg, "tick");
+        }
         save(&dlg, name);
         dlg.hide();
     };
     calib_shot(QStringLiteral("11_calibration_measuring.png"), 4.0f,
-               [&](int, float& l, float& r) { l = gen.voice(0.10f); r = l; });
+               [&](int i, float& l, float& r) { l = gen.voice(0.05f) * phrase(static_cast<float>(i) / 48000.0f, 0.0f); r = l; });
     calib_shot(QStringLiteral("12_calibration_success.png"), 10.2f,
-               [&](int, float& l, float& r) { l = gen.voice(0.10f); r = l; });
+               [&](int i, float& l, float& r) { l = gen.voice(0.05f) * phrase(static_cast<float>(i) / 48000.0f, 0.0f); r = l; });
     calib_shot(QStringLiteral("13_calibration_clip_warning.png"), 10.2f,
                [&](int i, float& l, float& r) { l = ((i / 40) % 2) ? 1.0f : -1.0f; r = l; });
     calib_shot(QStringLiteral("14_calibration_no_voice.png"), 10.2f,

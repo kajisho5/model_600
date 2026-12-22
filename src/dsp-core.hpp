@@ -1267,6 +1267,8 @@ struct Params {
 struct Telemetry {
     std::atomic<float> true_peak_db{kSilenceDb};   // Inter-sample peak (dBTP).
     std::atomic<float> sample_peak_db{kSilenceDb}; // Sample peak (dBFS), as OBS meters show.
+    std::atomic<float> input_peak_db{kSilenceDb};  // Sample peak of the raw input, before the input gain.
+    std::atomic<std::uint32_t> blocks{0};          // Counts processed blocks: a stopped source stops it.
     std::atomic<float> peak_hold_db{kSilenceDb};
     std::atomic<float> rms_db{kSilenceDb};
     std::atomic<float> lufs_m{kSilenceDb};
@@ -1491,7 +1493,7 @@ private:
 
         float frame[kMaxChannels];
         float dry_frame[kMaxChannels];
-        float block_peak = 0.0f, block_rms_acc = 0.0f, block_sample_peak = 0.0f;
+        float block_peak = 0.0f, block_rms_acc = 0.0f, block_sample_peak = 0.0f, block_input_peak = 0.0f;
         float duck_db_now = 0.0f;
         float gr_min = 0.0f;
 
@@ -1503,6 +1505,7 @@ private:
                 if (!std::isfinite(x)) x = 0.0f;
                 x = dc_[c].process(x);
                 frame[c] = x; dry_frame[c] = x;
+                block_input_peak = std::max(block_input_peak, std::fabs(x));
             }
 
             // Calibration taps the raw (pre-gain) signal.
@@ -1598,6 +1601,8 @@ private:
         const float rms_db = block_rms_acc > 0.0f ? 10.0f * std::log10(block_rms_acc / static_cast<float>(n)) : kSilenceDb;
         tele_.true_peak_db.store(tp_db, std::memory_order_relaxed);
         tele_.sample_peak_db.store(lin_to_db(block_sample_peak), std::memory_order_relaxed);
+        tele_.input_peak_db.store(lin_to_db(block_input_peak), std::memory_order_relaxed);
+        tele_.blocks.fetch_add(1, std::memory_order_relaxed);
         if (tp_db > tele_.peak_hold_db.load(std::memory_order_relaxed)) tele_.peak_hold_db.store(tp_db, std::memory_order_relaxed);
         if (tp_db > tele_.session_peak_db.load(std::memory_order_relaxed)) tele_.session_peak_db.store(tp_db, std::memory_order_relaxed);
         tele_.rms_db.store(rms_db, std::memory_order_relaxed);

@@ -100,16 +100,17 @@ multilingual command parser. None of this runs on the OBS audio thread.
 
 ## Interface
 
-The GUI v2 "hardware" design draws each unit as a rack panel, with 7-segment
-displays, LED bars and real-time meters. Every screen is in
+Each unit shows the last 20 seconds of its sound, and says in words what it is
+doing ("You are talking, so the music is turned down"). A normal screen is
+neutral. Colour appears only when there is something for you to fix. The screens
+come in Japanese and English. Every screen is in
 [`docs/gui-samples/`](docs/gui-samples/README.md). The images are rendered by
 the shipping Qt code, with meter values from audio run through each unit's DSP
 engine.
 
-- Design specification: [`docs/design/v2/DESIGN_V2.md`](docs/design/v2/DESIGN_V2.md)
-- Panels and parts are rendered in Blender
-  ([`docs/design/v2/render_hardware.py`](docs/design/v2/render_hardware.py)).
-  [`pack_assets.py`](docs/design/v2/pack_assets.py) packs them into `resources/hw/`.
+- Design specification: [`docs/design/v3/DESIGN_V3.md`](docs/design/v3/DESIGN_V3.md)
+- The screens are drawn in code ([`src/flow-ui.cpp`](src/flow-ui.cpp),
+  [`src/custom-ui-dialog.cpp`](src/custom-ui-dialog.cpp)). There are no image assets.
 
 ## Architecture
 
