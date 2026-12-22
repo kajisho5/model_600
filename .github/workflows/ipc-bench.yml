@@ -11,7 +11,7 @@ permissions:
 jobs:
   bench:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -21,16 +21,17 @@ jobs:
 
       - name: Build (macOS)
         if: runner.os == 'macOS'
-        run: clang++ -std=c++20 -O2 -Wall -Wextra -Isrc tools/ipc_bench/ipc_bench.cpp -o ipc_bench
+        run: |
+          for n in 1024 512; do clang++ -std=c++20 -O2 -Wall -Wextra -DBENCH_FRAMES=$n -Isrc tools/ipc_bench/ipc_bench.cpp -o ipc_bench$n; done
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /std:c++20 /O2 /EHsc /utf-8 /W4 /Isrc tools\ipc_bench\ipc_bench.cpp /Fe:ipc_bench.exe /link avrt.lib winmm.lib advapi32.lib"
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /std:c++20 /O2 /EHsc /utf-8 /W4 /Isrc tools\ipc_bench\ipc_bench.cpp /Fe:ipc_bench1024.exe /link avrt.lib winmm.lib advapi32.lib"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Measure
         shell: bash
-        run: ./ipc_bench 30 | tee -a "$GITHUB_STEP_SUMMARY"
+        run: for b in ./ipc_bench1024 ./ipc_bench512; do if [ -e "$b" ] || [ -e "$b.exe" ]; then "$b" 20 | tee -a "$GITHUB_STEP_SUMMARY"; fi; done
