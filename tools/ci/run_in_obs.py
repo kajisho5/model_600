@@ -40,6 +40,7 @@ def scene_collection(media: Path, count: int) -> dict:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")   # the Windows console default (cp1252) cannot print the OBS log
     obs, pkg, version, count = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3], int(sys.argv[4])
     media = Path(__file__).resolve().parents[2] / "tests/data/voice/ja_bgm_down.wav"
     windows = os.name == "nt"
