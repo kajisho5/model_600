@@ -437,10 +437,20 @@ private:
         return hit;
     }
 
+    // Length of the longest phrase of `dict` contained verbatim in `text`. Used
+    // where one dictionary's phrase is part of another's ("戻して" / "全部戻して").
+    std::size_t longest_exact(const std::u32string& text, const std::vector<Entry>& dict) const {
+        std::size_t best = 0;
+        for (const auto& e : dict)
+            if (lang_ok(e.lang) && e.norm.size() > best && text.find(e.norm) != std::u32string::npos) best = e.norm.size();
+        return best;
+    }
+
     // One classification pass (exact or fuzzy). Order = specificity.
     void classify(const std::u32string& body, bool fz, Command& cmd, float& conf, std::string_view raw) const {
         if (match_any(body, unmute_cache_, conf, cmd.matched_phrase, fz)) { cmd.intent = Intent::UNMUTE_MIC; return; }
-        if (match_any(body, undo_cache_, conf, cmd.matched_phrase, fz)) { cmd.intent = Intent::UNDO; return; }
+        if (longest_exact(body, reset_cache_) <= longest_exact(body, undo_cache_) &&
+            match_any(body, undo_cache_, conf, cmd.matched_phrase, fz)) { cmd.intent = Intent::UNDO; return; }
         if (match_any(body, reset_cache_, conf, cmd.matched_phrase, fz)) { cmd.intent = Intent::RESET; return; }
         if (match_any(body, calibrate_cache_, conf, cmd.matched_phrase, fz)) { cmd.intent = Intent::CALIBRATE; return; }
         if (match_any(body, fxoff_cache_, conf, cmd.matched_phrase, fz)) { cmd.intent = Intent::FX_OFF; return; }
@@ -458,6 +468,8 @@ private:
         float up_c = 0.0f, dn_c = 0.0f; std::string up_p, dn_p;
         match_any(body, up_cache_, up_c, up_p, fz);
         match_any(body, down_cache_, dn_c, dn_p, fz);
+        // Same rule for "노래방" (karaoke) against the scene word "노래" (song).
+        const bool fx_longer = longest_exact(body, fxon_cache_) > longest_exact(body, scene_cache_);
         int fx = -1; float fc = 0.0f; std::string fp;
         for (const auto& f : fxon_cache_) {
             if (!lang_ok(f.lang)) continue;
@@ -475,7 +487,7 @@ private:
             cmd.value_db = up ? step : -step;
             cmd.target = detect_target(body, fz);
             if (cmd.target == Target::NONE) cmd.target = Target::VOICE;
-        } else if (scene >= 0 && sc >= fc) {
+        } else if (scene >= 0 && sc >= fc && !(fx_longer && fx >= 0)) {
             cmd.intent = Intent::SCENE_SET; cmd.scene = scene; conf = sc; cmd.matched_phrase = sp;
         } else if (fx >= 0) {
             cmd.intent = Intent::FX_SET; cmd.fx_mode = fx; conf = fc; cmd.matched_phrase = fp;
@@ -603,12 +615,12 @@ private:
     int top_ = 0, count_ = 0;
 };
 
-// Clamp helper shared by every applier: voice trims live in [-12, +6] dB.
+// Voice moves stop at -12 / +6 dB. A fader that was set beyond that by hand stays
+// where it is: "down" must never make it louder, nor "up" quieter.
 inline float apply_voice_trim(float current_db, float delta_db) noexcept {
-    float v = current_db + delta_db;
-    if (v < kVoiceTrimMinDb) v = kVoiceTrimMinDb;
-    if (v > kVoiceTrimMaxDb) v = kVoiceTrimMaxDb;
-    return v;
+    const float v = current_db + delta_db;
+    if (delta_db < 0.0f) return std::min(current_db, std::max(v, kVoiceTrimMinDb));
+    return std::max(current_db, std::min(v, kVoiceTrimMaxDb));
 }
 
 // Human-readable intent name for logs / UI (ASCII only, safe anywhere).

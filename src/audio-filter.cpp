@@ -21,6 +21,7 @@
 #include <QMetaObject>
 #include <QString>
 #include <QPointer>
+#include <QTimer>
 #include <QWidget>
 
 #include "dsp-core.hpp"
@@ -65,6 +66,7 @@ constexpr const char* game_scoop   = "game_scoop_db";
 constexpr const char* bgm_pocket   = "bgm_pocket_db";
 constexpr const char* bgm_safe     = "bgm_safe_mode";
 constexpr const char* bgm_swell    = "bgm_auto_swell";
+constexpr const char* scene        = "scene";   // Selector position only; its values are saved one by one.
 } // namespace keys
 
 // -----------------------------------------------------------------------------
@@ -76,20 +78,32 @@ struct FilterInstance {
     obs_weak_source_t* weak = nullptr;       // Avoids a strong cycle with the parent.
     dsp::Engine engine;
     SharedBus bus;
+    const std::uint64_t uid;                 // Never reused, unlike the address (voice undo).
     std::uint32_t trim_rev_seen = 0;
+    float trim_reported = 0.0f;              // Last trim put on the bus (audio thread).
+    std::atomic<bool> console_opened{false}; // A console may exist: tear down on the UI thread.
     std::atomic<bool> settings_dirty{false};   // Main thread writes params -> scene data.
     std::atomic<bool> calib_autocommit{false}; // Voice-started calibration commits itself.
     int cached_channels = 2;
     float cached_rate = 48000.0f;
-    QPointer<ui::StudioConsole> console;
+    QPointer<ui::StudioConsole> console;       // UI thread only.
 
-    explicit FilterInstance(Mode m) : mode(m), engine(m) {}
+    explicit FilterInstance(Mode m) : mode(m), engine(m), uid(next_uid()) {}
+    static std::uint64_t next_uid() { static std::atomic<std::uint64_t> n{0}; return ++n; }
 };
 
 // Global registry so the main-thread persistence sweep can reach every live
 // instance. The audio thread never walks this list.
 static std::mutex g_registry_mutex;
 static std::vector<FilterInstance*> g_instances;
+
+// Receiver of every call posted to the UI thread. Deleted at module unload,
+// which drops calls still queued, so none can run code that is already gone.
+static QObject* g_ui = nullptr;
+// Filters whose console still has to close before they can be freed (UI thread
+// and the thread that destroys sources).
+static std::mutex g_closing_mutex;
+static std::vector<FilterInstance*> g_closing;
 
 // Global licence (shared by all instances; decides Pro availability).
 static license::LicenseManager* g_license = nullptr;
@@ -146,6 +160,7 @@ static void apply_settings(FilterInstance* f, obs_data_t* s) {
     p.bgm_pocket_db.store(static_cast<float>(obs_data_get_double(s, keys::bgm_pocket)));
     p.bgm_safe_mode.store(obs_data_get_bool(s, keys::bgm_safe) ? 1 : 0);
     p.bgm_auto_swell.store(obs_data_get_bool(s, keys::bgm_swell) ? 1 : 0);
+    p.scene.store(static_cast<int>(obs_data_get_int(s, keys::scene)));
     p.pro_scale.store(g_license && g_license->is_pro() ? 1.0f : (f->mode == MODE_VOICE ? 1.0f : 1.0f));
     // Standard-tier units 01-04 still run fully; pro_scale only truly gates the
     // Pro-only DIRECTOR behaviours, so keep DSP identical and let the physical
@@ -176,6 +191,7 @@ static void defaults(obs_data_t* s) {
     obs_data_set_default_double(s, keys::bgm_pocket, -8.5);
     obs_data_set_default_bool(s, keys::bgm_safe, false);
     obs_data_set_default_bool(s, keys::bgm_swell, true);
+    obs_data_set_default_int(s, keys::scene, dsp::SCENE_TALK);
 }
 
 // -----------------------------------------------------------------------------
@@ -203,7 +219,11 @@ static void* create(obs_data_t* settings, obs_source_t* source) {
     f->bus.open(mode);
     f->engine.prepare(f->cached_rate, f->cached_channels);
     apply_settings(f, settings);
-    f->trim_rev_seen = 0;
+    // Follow UNIT 05 from here on. A trim that an earlier session left on the
+    // bus must not replace the value saved with this scene.
+    f->trim_rev_seen = f->bus.trim_revision(mode);
+    f->trim_reported = f->engine.params().output_trim_db.load();
+    f->bus.report_trim(mode, f->trim_reported);
 
     register_instance(f);
     start_voice_bridge(f);
@@ -211,14 +231,61 @@ static void* create(obs_data_t* settings, obs_source_t* source) {
     return f;
 }
 
+static void free_instance(FilterInstance* f) {
+    f->bus.shutdown();
+    delete f;
+}
+
+// UI thread. The console reads the engine and the bus from its timer, so it has
+// to be gone before they are.
+static void close_console_and_free(FilterInstance* f) {
+    if (ui::StudioConsole* con = f->console.data()) {
+        if (con->in_modal()) {
+            con->abort_modals();
+            QTimer::singleShot(20, g_ui, [f]() { close_console_and_free(f); });
+            return;
+        }
+        delete con;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_closing_mutex);
+        g_closing.erase(std::remove(g_closing.begin(), g_closing.end(), f), g_closing.end());
+    }
+    free_instance(f);
+}
+
 static void destroy(void* data) {
     auto* f = static_cast<FilterInstance*>(data);
+    unregister_instance(f);            // First: nobody finds it from here on.
     stop_voice_bridge(f);              // Must stop before the tap it reads is freed.
-    unregister_instance(f);
-    if (f->console) { QMetaObject::invokeMethod(f->console, "close", Qt::QueuedConnection); }
-    f->bus.shutdown();                 // Immediate abort of cross-process comms.
-    if (f->weak) obs_weak_source_release(f->weak);
-    delete f;
+    if (f->weak) { obs_weak_source_release(f->weak); f->weak = nullptr; }
+    f->source = nullptr;
+    if (!f->console_opened.load() || !g_ui) { free_instance(f); return; }
+    // Not a blocking call: the UI thread may itself be waiting for this one.
+    {
+        std::lock_guard<std::mutex> lk(g_closing_mutex);
+        g_closing.push_back(f);
+    }
+    QMetaObject::invokeMethod(g_ui, [f]() { close_console_and_free(f); }, Qt::QueuedConnection);
+}
+
+void m600_ui_init() {
+    if (!g_ui) g_ui = new QObject();
+}
+
+// Module unload (UI thread): finish what is still queued, then drop the queue.
+void m600_ui_shutdown() {
+    delete g_ui;
+    g_ui = nullptr;
+    std::vector<FilterInstance*> rest;
+    {
+        std::lock_guard<std::mutex> lk(g_closing_mutex);
+        rest.swap(g_closing);
+    }
+    for (FilterInstance* f : rest) {
+        delete f->console.data();
+        free_instance(f);
+    }
 }
 
 static void update(void* data, obs_data_t* settings) {
@@ -247,8 +314,12 @@ static struct obs_audio_data* filter_audio(void* data, struct obs_audio_data* au
     float trim_db = 0.0f;
     if (f->bus.poll_trim(f->mode, f->trim_rev_seen, trim_db)) {
         f->engine.params().output_trim_db.store(trim_db);
+        f->trim_reported = trim_db;
         f->settings_dirty.store(true);   // Main thread persists to scene data.
     }
+    // A trim changed on this side is shown on the UNIT 05 fader.
+    const float trim_now = f->engine.params().output_trim_db.load();
+    if (trim_now != f->trim_reported) { f->trim_reported = trim_now; f->bus.report_trim(f->mode, trim_now); }
 
     float* planar[dsp::kMaxChannels] = {nullptr};
     for (int c = 0; c < nch && c < dsp::kMaxChannels; ++c)
@@ -262,8 +333,15 @@ static struct obs_audio_data* filter_audio(void* data, struct obs_audio_data* au
 // -----------------------------------------------------------------------------
 static bool open_console_clicked(obs_properties_t*, obs_property_t*, void* data) {
     auto* f = static_cast<FilterInstance*>(data);
-    // Must build/show Qt widgets on the UI thread.
-    QMetaObject::invokeMethod(qApp, [f]() {
+    if (!g_ui) return false;
+    // Must build/show Qt widgets on the UI thread. The flag makes destroy() free
+    // the filter through the same queue, so `f` outlives this call.
+    f->console_opened.store(true);
+    QMetaObject::invokeMethod(g_ui, [f]() {
+        {
+            std::lock_guard<std::mutex> lk(g_registry_mutex);
+            if (std::find(g_instances.begin(), g_instances.end(), f) == g_instances.end()) return;   // Removed meanwhile.
+        }
         if (f->console) { f->console->show(); f->console->raise(); f->console->activateWindow(); return; }
         auto* parent = static_cast<QWidget*>(obs_frontend_get_main_window());
         const bool pro = g_license && g_license->is_pro();
@@ -272,6 +350,15 @@ static bool open_console_clicked(obs_properties_t*, obs_property_t*, void* data)
         con->setAttribute(Qt::WA_DeleteOnClose, true);
         f->console = con;
         con->on_params_changed = [f]() { f->settings_dirty.store(true); };
+        con->on_scene_macro = [f](int scene) {
+            // The SCENE selector of UNIT 05 sets up the whole rack, like the voice command.
+            if (f->mode != MODE_DIRECTOR) return;
+            std::lock_guard<std::mutex> lk(g_registry_mutex);
+            for (FilterInstance* o : g_instances) {
+                o->engine.params().apply_scene(scene);
+                o->settings_dirty.store(true);
+            }
+        };
         con->on_request_chapter = []() { m600_write_chapter(QString()); };
         con->on_export_karte = [con]() {
             const QString path = m600_export_karte();
@@ -359,23 +446,46 @@ static obs_properties_t* get_properties(void* data) {
 // -----------------------------------------------------------------------------
 // Write the engine's user-facing params back into the source settings so a
 // change made from the console, a voice command or UNIT 05 survives a restart.
+// Mirror of apply_settings(): every key it reads is written here.
+static void write_params(const dsp::Params& p, obs_data_t* s) {
+    obs_data_set_double(s, keys::input_gain, static_cast<double>(p.input_gain_db.load()));
+    obs_data_set_double(s, keys::output_trim, static_cast<double>(p.output_trim_db.load()));
+    obs_data_set_double(s, keys::ceiling, static_cast<double>(p.ceiling_db.load()));
+    obs_data_set_bool(s, keys::zero_latency, p.zero_latency.load() != 0);
+    obs_data_set_bool(s, keys::bypass, p.bypass.load() != 0);
+    obs_data_set_int(s, keys::character, p.character.load());
+    obs_data_set_int(s, keys::space_fx, p.space_fx.load());
+    obs_data_set_bool(s, keys::auto_mono, p.auto_mono.load() != 0);
+    obs_data_set_bool(s, keys::denoiser, p.upstream_denoiser.load() != 0);
+    obs_data_set_double(s, keys::gate_db, static_cast<double>(p.gate_open_db.load()));
+    obs_data_set_bool(s, keys::gate_on, p.gate_enabled.load() != 0);
+    obs_data_set_double(s, keys::hpf_hz, static_cast<double>(p.hpf_hz.load()));
+    obs_data_set_bool(s, keys::whisper, p.whisper_comp.load() != 0);
+    obs_data_set_bool(s, keys::presence, p.presence_eq.load() != 0);
+    obs_data_set_double(s, keys::deess, static_cast<double>(p.deesser_depth_db.load()));
+    obs_data_set_bool(s, keys::mic_muted, p.mic_muted.load() != 0);
+    obs_data_set_double(s, keys::collab_lufs, static_cast<double>(p.collab_target_lufs.load()));
+    obs_data_set_double(s, keys::collab_duck, static_cast<double>(p.collab_duck_db.load()));
+    obs_data_set_double(s, keys::game_ceiling, static_cast<double>(p.game_ceiling_db.load()));
+    obs_data_set_double(s, keys::game_scoop, static_cast<double>(p.game_scoop_db.load()));
+    obs_data_set_double(s, keys::bgm_pocket, static_cast<double>(p.bgm_pocket_db.load()));
+    obs_data_set_bool(s, keys::bgm_safe, p.bgm_safe_mode.load() != 0);
+    obs_data_set_bool(s, keys::bgm_swell, p.bgm_auto_swell.load() != 0);
+    obs_data_set_int(s, keys::scene, p.scene.load());
+}
+
 static void write_params_to_settings(FilterInstance* f) {
     if (!f->source) return;
     obs_data_t* s = obs_source_get_settings(f->source);
     if (!s) return;
-    const auto& p = f->engine.params();
-    obs_data_set_double(s, keys::input_gain, static_cast<double>(p.input_gain_db.load()));
-    obs_data_set_double(s, keys::output_trim, static_cast<double>(p.output_trim_db.load()));
-    obs_data_set_int(s, keys::character, p.character.load());
-    obs_data_set_int(s, keys::space_fx, p.space_fx.load());
-    obs_data_set_bool(s, keys::auto_mono, p.auto_mono.load() != 0);
-    obs_data_set_double(s, keys::gate_db, static_cast<double>(p.gate_open_db.load()));
-    obs_data_set_bool(s, keys::mic_muted, p.mic_muted.load() != 0);
-    obs_data_set_double(s, keys::collab_duck, static_cast<double>(p.collab_duck_db.load()));
-    obs_data_set_double(s, keys::game_scoop, static_cast<double>(p.game_scoop_db.load()));
-    obs_data_set_double(s, keys::bgm_pocket, static_cast<double>(p.bgm_pocket_db.load()));
-    obs_data_set_bool(s, keys::bgm_safe, p.bgm_safe_mode.load() != 0);
+    write_params(f->engine.params(), s);
     obs_data_release(s);
+}
+
+// OBS is about to save the scene: do not wait for the next 4 Hz sweep.
+static void save(void* data, obs_data_t* settings) {
+    auto* f = static_cast<FilterInstance*>(data);
+    if (f->settings_dirty.exchange(false)) write_params(f->engine.params(), settings);
 }
 
 extern "C" void m600_persist_trims() {
@@ -392,6 +502,10 @@ extern "C" void m600_persist_trims() {
                 blog(LOG_WARNING, "[MODEL 600] voice calibration not applied (silent=%d clipped=%d)",
                      f->engine.calibrator().result_silent() ? 1 : 0, f->engine.calibrator().result_clipped() ? 1 : 0);
             }
+        }
+        if (f->calib_autocommit.load() && f->engine.calibrator().aborted() && !f->engine.calibrator().running()) {
+            f->calib_autocommit.store(false);
+            blog(LOG_WARNING, "[MODEL 600] voice calibration stopped: the sample rate changed");
         }
         if (f->settings_dirty.exchange(false)) write_params_to_settings(f);
     }
@@ -460,6 +574,7 @@ extern "C" void m600_hotkey_echo_toggle() {
     for (FilterInstance* f : g_instances) if (f->mode == MODE_VOICE) {
         auto& p = f->engine.params();
         p.space_fx.store(p.space_fx.load() == dsp::FX_DRY ? dsp::FX_BATH : dsp::FX_DRY);
+        f->settings_dirty.store(true);
     }
 }
 
@@ -472,66 +587,41 @@ extern "C" void m600_hotkey_echo_toggle() {
 #if defined(MODEL600_PRO_EDITION)
 namespace {
 
-// Exact undo: a snapshot of every voice-reachable parameter before a change.
-struct VoiceSnapshot {
-    float trim_db[kModeCount] = {0, 0, 0, 0, 0};
-    bool  has_mode[kModeCount] = {false, false, false, false, false};
-    int   space_fx = dsp::FX_DRY;
-    int   mic_muted = 0;
-    int   character = dsp::CHAR_BROADCAST;
-    float bgm_pocket = -8.5f, game_scoop = -5.0f, collab_duck = -3.5f;
-    int   bgm_safe = 0;
+// Exact undo: every parameter of every unit, before and after a command.
+struct UndoStep {
+    struct Unit { std::uint64_t uid; dsp::Params::Snapshot before, after; };
+    std::vector<Unit> units;
 };
-constexpr int kUndoDepth = 8;
-VoiceSnapshot g_undo[kUndoDepth];
-int g_undo_top = 0, g_undo_count = 0;
+constexpr std::size_t kUndoDepth = 8;
+std::vector<UndoStep> g_undo;   // Newest last. UI thread.
 
-VoiceSnapshot take_snapshot() {
-    VoiceSnapshot snap;
+UndoStep begin_undo_step() {
+    UndoStep step;
     for (FilterInstance* f : g_instances) {
-        const int m = static_cast<int>(f->mode);
-        if (m < 0 || m >= kModeCount) continue;
-        const auto& p = f->engine.params();
-        snap.trim_db[m] = p.output_trim_db.load();
-        snap.has_mode[m] = true;
-        if (f->mode == MODE_VOICE) {
-            snap.space_fx = p.space_fx.load();
-            snap.mic_muted = p.mic_muted.load();
-            snap.character = p.character.load();
-        }
-        if (f->mode == MODE_BGM) { snap.bgm_pocket = p.bgm_pocket_db.load(); snap.bgm_safe = p.bgm_safe_mode.load(); }
-        if (f->mode == MODE_GAME) snap.game_scoop = p.game_scoop_db.load();
-        if (f->mode == MODE_COLLAB) snap.collab_duck = p.collab_duck_db.load();
+        const auto snap = f->engine.params().snapshot();
+        step.units.push_back({f->uid, snap, snap});
     }
-    return snap;
+    return step;
 }
 
-void push_undo() {
-    g_undo[g_undo_top] = take_snapshot();
-    g_undo_top = (g_undo_top + 1) % kUndoDepth;
-    if (g_undo_count < kUndoDepth) ++g_undo_count;
+void commit_undo_step(UndoStep step) {
+    for (auto& u : step.units)
+        for (FilterInstance* f : g_instances)
+            if (f->uid == u.uid) u.after = f->engine.params().snapshot();
+    if (g_undo.size() == kUndoDepth) g_undo.erase(g_undo.begin());
+    g_undo.push_back(std::move(step));
 }
 
 bool pop_undo() {
-    if (g_undo_count == 0) return false;
-    g_undo_top = (g_undo_top - 1 + kUndoDepth) % kUndoDepth;
-    --g_undo_count;
-    const VoiceSnapshot& snap = g_undo[g_undo_top];
-    for (FilterInstance* f : g_instances) {
-        const int m = static_cast<int>(f->mode);
-        if (m < 0 || m >= kModeCount || !snap.has_mode[m]) continue;
-        auto& p = f->engine.params();
-        p.output_trim_db.store(snap.trim_db[m]);
-        if (f->mode == MODE_VOICE) {
-            p.space_fx.store(snap.space_fx);
-            p.mic_muted.store(snap.mic_muted);
-            p.character.store(snap.character);
+    if (g_undo.empty()) return false;
+    const UndoStep step = std::move(g_undo.back());
+    g_undo.pop_back();
+    for (const auto& u : step.units)
+        for (FilterInstance* f : g_instances) {
+            if (f->uid != u.uid) continue;
+            f->engine.params().undo(u.before, u.after);
+            f->settings_dirty.store(true);
         }
-        if (f->mode == MODE_BGM) { p.bgm_pocket_db.store(snap.bgm_pocket); p.bgm_safe_mode.store(snap.bgm_safe); }
-        if (f->mode == MODE_GAME) p.game_scoop_db.store(snap.game_scoop);
-        if (f->mode == MODE_COLLAB) p.collab_duck_db.store(snap.collab_duck);
-        f->settings_dirty.store(true);
-    }
     return true;
 }
 
@@ -554,7 +644,8 @@ void apply_command_main(const voice::Command& c) {
         const bool mutates = c.intent != voice::Intent::UNDO && c.intent != voice::Intent::CHAPTER_MARK &&
                              c.intent != voice::Intent::BLEEP && c.intent != voice::Intent::COUGH_MUTE &&
                              c.intent != voice::Intent::CALIBRATE;
-        if (mutates) push_undo();
+        UndoStep step;
+        if (mutates) step = begin_undo_step();
 
         switch (c.intent) {
             case voice::Intent::TRIM_DELTA:
@@ -612,6 +703,7 @@ void apply_command_main(const voice::Command& c) {
             case voice::Intent::NONE:
                 break;
         }
+        if (mutates) commit_undo_step(std::move(step));
     }
     // Outside the lock: the chapter writer does file I/O.
     if (want_chapter) m600_write_chapter(QStringLiteral("見どころ"));
@@ -620,6 +712,7 @@ void apply_command_main(const voice::Command& c) {
          static_cast<double>(c.value_db), static_cast<double>(c.confidence));
 }
 
+std::mutex g_voice_mutex;   // Taken before g_registry_mutex, never after it.
 void* g_voice_bridge = nullptr;
 FilterInstance* g_voice_bridge_owner = nullptr;
 
@@ -629,7 +722,8 @@ FilterInstance* g_voice_bridge_owner = nullptr;
 extern "C" void m600_apply_voice_command(const voice::Command* c) {
     if (!c || !c->fires()) return;
     const voice::Command copy = *c;
-    QMetaObject::invokeMethod(qApp, [copy]() { apply_command_main(copy); }, Qt::QueuedConnection);
+    if (!g_ui) return;
+    QMetaObject::invokeMethod(g_ui, [copy]() { apply_command_main(copy); }, Qt::QueuedConnection);
 }
 
 #if defined(MODEL600_VOICE_WHISPER)
@@ -659,8 +753,11 @@ extern "C" void* m600_win_voice_start(void* tap, float rate, void (*cb)(const vo
 extern "C" void m600_win_voice_stop(void* bridge);
 #endif
 
-static void start_voice_bridge(FilterInstance* f) {
+// Caller holds g_voice_mutex.
+static void start_voice_bridge_locked(FilterInstance* f) {
     if (g_voice_bridge || f->mode != MODE_VOICE) return;
+    float old[512];
+    while (f->engine.prefx_tap().pop(old, 512) > 0) {}   // Never act on speech from before.
 #if defined(MODEL600_VOICE_WHISPER)
     g_voice_bridge = m600_whisper_voice_start(&f->engine.prefx_tap(), f->cached_rate);
 #elif defined(_WIN32)
@@ -669,7 +766,15 @@ static void start_voice_bridge(FilterInstance* f) {
     if (g_voice_bridge) g_voice_bridge_owner = f;
 }
 
+static void start_voice_bridge(FilterInstance* f) {
+    std::lock_guard<std::mutex> lk(g_voice_mutex);
+    start_voice_bridge_locked(f);
+}
+
+// `f` is already unregistered. Another VOCAL MASTER takes the listener over; it
+// cannot be freed meanwhile, because its own destroy() has to pass here first.
 static void stop_voice_bridge(FilterInstance* f) {
+    std::lock_guard<std::mutex> lk(g_voice_mutex);
     if (!g_voice_bridge || g_voice_bridge_owner != f) return;
 #if defined(MODEL600_VOICE_WHISPER)
     m600_whisper_voice_stop(g_voice_bridge);
@@ -678,6 +783,12 @@ static void stop_voice_bridge(FilterInstance* f) {
 #endif
     g_voice_bridge = nullptr;
     g_voice_bridge_owner = nullptr;
+    FilterInstance* next = nullptr;
+    {
+        std::lock_guard<std::mutex> reg(g_registry_mutex);
+        for (FilterInstance* o : g_instances) if (o->mode == MODE_VOICE) { next = o; break; }
+    }
+    if (next) start_voice_bridge_locked(next);
 }
 #else
 static void start_voice_bridge(FilterInstance*) {}
@@ -696,6 +807,7 @@ static obs_source_info make_info(const char* id, const char* (*namer)(void*)) {
     info.create = create;
     info.destroy = destroy;
     info.update = update;
+    info.save = save;
     info.get_defaults = defaults;
     info.get_properties = get_properties;
     info.filter_audio = filter_audio;

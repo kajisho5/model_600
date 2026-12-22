@@ -66,8 +66,8 @@ public:
         connect(timer_, &QTimer::timeout, this, &UpdateChecker::check_now);
     }
 
-    void start() { QTimer::singleShot(5000, this, &UpdateChecker::check_now); timer_->start(); }
-    void stop() { timer_->stop(); if (active_reply_) { active_reply_->abort(); } }
+    void start() { stopped_ = false; QTimer::singleShot(5000, this, &UpdateChecker::check_now); timer_->start(); }
+    void stop() { stopped_ = true; timer_->stop(); if (active_reply_) { active_reply_->abort(); } }
 
     bool update_available() const noexcept { return available_; }
     QString latest_version() const { return latest_.toString(); }
@@ -81,7 +81,7 @@ signals:
 
 public slots:
     void check_now() {
-        if (active_reply_) return; // One in flight at a time.
+        if (stopped_ || active_reply_) return; // One in flight at a time.
         try_source(0);
     }
 
@@ -99,6 +99,7 @@ private:
             const QByteArray body = reply->readAll();
             const bool ok = reply->error() == QNetworkReply::NoError;
             reply->deleteLater();
+            if (stopped_) return;   // abort() from stop(): do not start on the next source.
             if (!ok || !parse_manifest(body)) { try_source(idx + 1); return; }
         });
     }
@@ -142,7 +143,7 @@ private:
     QNetworkReply* active_reply_ = nullptr;
     Version current_, latest_;
     QString download_url_, notes_;
-    bool available_ = false;
+    bool available_ = false, stopped_ = false;
     std::array<QString, 2> sources_{
         QStringLiteral("https://cdn.seventhwell.com/model600/version.json"),
         QStringLiteral("https://api.github.com/repos/seventhwell/model600/releases")

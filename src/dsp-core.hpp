@@ -702,20 +702,24 @@ public:
         tail_samples_ = static_cast<int>(fs_ * 2.0f);
         apply_mode();
     }
-    void clear() noexcept {
+    void clear_tail() noexcept {
         for (auto& ch : combs_) for (auto& c : ch) std::fill(c.begin(), c.end(), 0.0f);
         for (auto& ch : allp_)  for (auto& a : ch) std::fill(a.begin(), a.end(), 0.0f);
         for (auto& ch : comb_pos_) ch.fill(0);
         for (auto& ch : all_pos_) ch.fill(0);
         for (auto& ch : comb_lp_) ch.fill(0.0f);
-        for (int ch = 0; ch < 2; ++ch) { pre_hp_[ch].clear(); pre_lp_[ch].clear();
-            radio_hp_[ch].clear(); radio_lp_[ch].clear(); radio_mid_[ch].clear(); }
+        for (int ch = 0; ch < 2; ++ch) { pre_hp_[ch].clear(); pre_lp_[ch].clear(); }
+    }
+    void clear() noexcept {
+        clear_tail();
+        for (int ch = 0; ch < 2; ++ch) { radio_hp_[ch].clear(); radio_lp_[ch].clear(); radio_mid_[ch].clear(); }
         send_gain_ = 0.0f; tail_countdown_ = 0;
     }
     void set_mode(int mode) noexcept {
         if (mode == mode_) return;
         mode_ = mode;
         apply_mode();
+        if (mode_ == FX_RADIO) clear_tail();   // RADIO never runs the reverb: its old tail would replay later.
         if (mode_ == FX_DRY) tail_countdown_ = tail_samples_; // Soft tail spillover.
     }
     int mode() const noexcept { return mode_; }
@@ -726,7 +730,10 @@ public:
         if (!active()) return;
         const float target_send = (mode_ == FX_DRY) ? 0.0f : 1.0f;
         send_gain_ += send_coeff_ * (target_send - send_gain_);
-        if (mode_ == FX_DRY && tail_countdown_ > 0) --tail_countdown_;
+        if (mode_ == FX_DRY && tail_countdown_ > 0 && --tail_countdown_ == 0) {
+            clear_tail();   // What is left must not replay when an effect is chosen again.
+            return;
+        }
 
         if (mode_ == FX_RADIO) {
             for (int ch = 0; ch < std::min(nch, 2); ++ch) {
@@ -823,8 +830,29 @@ public:
         if (running_) { running_ = false; done_ = false; aborted_ = true; }
         pos_ = 0; peak_ = 0.0f; e_form_ = 0.0; e_all_ = 0.0; flat_run_ = 0;
     }
-    bool aborted() const noexcept { return aborted_; }
-    void reset() noexcept {
+    bool aborted() const noexcept { return aborted_.load(std::memory_order_acquire); }
+
+    // UI thread. The measurement state belongs to the audio thread, so these
+    // only leave a request that service() picks up at the next block.
+    void start(float duration_s) noexcept {
+        req_frames_.store(static_cast<int>(duration_s * 1000.0f / kFrameMs), std::memory_order_relaxed);
+        request_.store(REQ_START, std::memory_order_release);
+    }
+    void reset() noexcept { request_.store(REQ_RESET, std::memory_order_release); }
+
+    // Audio thread, once per block.
+    void service() noexcept {
+        if (request_.load(std::memory_order_relaxed) == REQ_NONE) return;
+        const int req = request_.load(std::memory_order_acquire);
+        const int frames = req_frames_.load(std::memory_order_relaxed);
+        clear_state();
+        if (req == REQ_START) { target_frames_ = frames; running_ = true; }
+        int expected = req;   // A newer request that arrived meanwhile stays pending.
+        request_.compare_exchange_strong(expected, REQ_NONE, std::memory_order_acq_rel);
+    }
+
+private:
+    void clear_state() noexcept {
         hist_.fill(0);
         frames_total_ = 0; frames_voice_ = 0; pos_ = 0; peak_ = 0.0f; e_form_ = 0.0; e_all_ = 0.0;
         clip_frames_ = 0; frame_clipped_ = false;
@@ -832,14 +860,19 @@ public:
         result_gain_db_ = 0.0f; result_ok_ = false; result_clip_ = false; result_silent_ = false;
         result_ref_db_ = kSilenceDb;
     }
-    void start(float duration_s) noexcept {
-        reset();
-        target_frames_ = static_cast<int>(duration_s * 1000.0f / kFrameMs);
-        running_ = true;
+
+public:
+    // A pending start already counts as running, and hides the previous result.
+    bool running() const noexcept {
+        const int r = request_.load(std::memory_order_acquire);
+        return r == REQ_NONE ? running_.load(std::memory_order_acquire) : r == REQ_START;
     }
-    bool running() const noexcept { return running_; }
-    bool done() const noexcept { return done_; }
+    bool done() const noexcept {
+        return request_.load(std::memory_order_acquire) == REQ_NONE && done_.load(std::memory_order_acquire);
+    }
+    bool measuring() const noexcept { return running_.load(std::memory_order_relaxed); }   // Audio thread.
     float progress() const noexcept {
+        if (request_.load(std::memory_order_acquire) != REQ_NONE) return 0.0f;
         return target_frames_ ? clampf(static_cast<float>(frames_total_) / static_cast<float>(target_frames_), 0.0f, 1.0f) : 0.0f;
     }
     // Feed raw post-DC-block, pre-gain mono sample (max over channels).
@@ -888,14 +921,24 @@ public:
         }
     }
     float voice_ratio() const noexcept {
-        return frames_total_ ? static_cast<float>(frames_voice_) / static_cast<float>(frames_total_) : 0.0f;
+        if (request_.load(std::memory_order_acquire) != REQ_NONE) return 0.0f;
+        return measured_voice_ratio();
     }
 
 private:
+    enum Request : int { REQ_NONE = 0, REQ_START = 1, REQ_RESET = 2 };
+    float measured_voice_ratio() const noexcept {
+        return frames_total_ ? static_cast<float>(frames_voice_) / static_cast<float>(frames_total_) : 0.0f;
+    }
+
     void finish() noexcept {
-        running_ = false; done_ = true;
+        compute_result();
+        done_.store(true, std::memory_order_release);   // Publishes the result fields.
+        running_.store(false, std::memory_order_release);
+    }
+    void compute_result() noexcept {
         result_clip_ = clip_events_ > 0;
-        if (voice_ratio() < 0.20f) { result_silent_ = true; result_ok_ = false; return; }
+        if (measured_voice_ratio() < 0.20f) { result_silent_ = true; result_ok_ = false; return; }
         // Percentile walk over the histogram of voiced-frame peaks.
         const std::uint32_t n = static_cast<std::uint32_t>(frames_voice_);
         const std::uint32_t p90 = static_cast<std::uint32_t>(static_cast<float>(n) * 0.90f);
@@ -924,11 +967,14 @@ private:
     }
 
     float fs_ = 48000.0f;
-    int frame_len_ = 480, pos_ = 0, frames_total_ = 0, frames_voice_ = 0, target_frames_ = 1000;
+    int frame_len_ = 480, pos_ = 0;
+    std::atomic<int> frames_total_{0}, frames_voice_{0}, target_frames_{1000};
+    std::atomic<int> request_{REQ_NONE}, req_frames_{1000};
     float peak_ = 0.0f; double e_form_ = 0.0, e_all_ = 0.0;
-    int flat_run_ = 0, clip_events_ = 0, clip_frames_ = 0, character_ = CHAR_BROADCAST;
+    int flat_run_ = 0, clip_events_ = 0, clip_frames_ = 0;
+    std::atomic<int> character_{CHAR_BROADCAST};
     bool frame_clipped_ = false;
-    bool running_ = false, done_ = false, aborted_ = false;
+    std::atomic<bool> running_{false}, done_{false}, aborted_{false};
     std::array<std::uint32_t, kBins> hist_{};
     SVF form_;
     float result_gain_db_ = 0.0f, result_ref_db_ = kSilenceDb;
@@ -937,13 +983,26 @@ private:
 
 // -----------------------------------------------------------------------------
 //  1 kHz bleep (-18 dBFS, 5 ms cosine fades) and cough mute (fade mute).
+//  trigger() / press() come from the UI and hotkey threads: they only post a
+//  request, service() applies it on the audio thread at the next block.
 // -----------------------------------------------------------------------------
 class Bleep {
 public:
-    void prepare(float fs) noexcept { fs_ = fs; fade_len_ = static_cast<int>(fs * 0.005f); phase_ = 0.0f; remaining_ = 0; }
-    void trigger(float seconds) noexcept { remaining_ = static_cast<int>(seconds * fs_); total_ = remaining_; phase_ = 0.0f; }
-    void stop() noexcept { if (remaining_ > fade_len_) remaining_ = fade_len_; }
-    bool active() const noexcept { return remaining_ > 0; }
+    void prepare(float fs) noexcept { fs_ = fs; fade_len_ = static_cast<int>(fs * 0.005f); phase_ = 0.0f; remaining_ = 0; on_.store(false); }
+    void trigger(float seconds) noexcept { req_stop_.store(false); req_s_.store(seconds); }
+    void stop() noexcept { req_stop_.store(true); }
+    bool active() const noexcept { return on_.load(std::memory_order_acquire) || req_s_.load(std::memory_order_acquire) > 0.0f; }
+
+    // Audio thread.
+    void service() noexcept {
+        if (req_s_.load(std::memory_order_relaxed) > 0.0f) {
+            remaining_ = total_ = static_cast<int>(req_s_.exchange(0.0f) * fs_);
+            phase_ = 0.0f;
+        }
+        if (req_stop_.load(std::memory_order_relaxed) && req_stop_.exchange(false) && remaining_ > fade_len_) remaining_ = fade_len_;
+        on_.store(remaining_ > 0, std::memory_order_release);
+    }
+    bool sounding() const noexcept { return remaining_ > 0; }
     // Returns the bleep sample and advances. Caller mutes the source.
     float next() noexcept {
         if (remaining_ <= 0) return 0.0f;
@@ -967,30 +1026,49 @@ public:
 private:
     float fs_ = 48000.0f, phase_ = 0.0f;
     int fade_len_ = 240, remaining_ = 0, total_ = 0;
+    std::atomic<float> req_s_{0.0f};
+    std::atomic<bool>  req_stop_{false}, on_{false};
 };
 
 class CoughMute {
 public:
-    void prepare(float fs) noexcept { coeff_ = tc_coeff(30.0f, fs); fs_ = fs; gain_ = 1.0f; hold_ = 0; held_ = false; }
+    void prepare(float fs) noexcept { coeff_ = tc_coeff(30.0f, fs); fs_ = fs; gain_ = 1.0f; hold_ = 0; timed_on_.store(false); }
+    // held_down: muted until release(). Otherwise muted for `seconds`.
     void press(bool held_down, float seconds = 3.0f) noexcept {
-        held_ = held_down;
-        if (held_down) hold_ = -1; else hold_ = static_cast<int>(seconds * fs_);
+        req_s_.store(held_down ? 0.0f : seconds);
+        held_.store(held_down, std::memory_order_release);
     }
-    void release() noexcept { held_ = false; if (hold_ < 0) hold_ = 0; }
-    bool active() const noexcept { return held_ || hold_ > 0; }
+    void release() noexcept { held_.store(false, std::memory_order_release); }
+    bool active() const noexcept {
+        return held_.load(std::memory_order_acquire) || timed_on_.load(std::memory_order_acquire) || req_s_.load(std::memory_order_acquire) > 0.0f;
+    }
+
+    // Audio thread.
+    void service() noexcept {
+        if (req_s_.load(std::memory_order_relaxed) >= 0.0f) {
+            const float s = req_s_.exchange(-1.0f);
+            if (s >= 0.0f) hold_ = static_cast<int>(s * fs_);
+        }
+        held_now_ = held_.load(std::memory_order_acquire);
+        timed_on_.store(hold_ > 0, std::memory_order_release);
+    }
+    bool muting() const noexcept { return held_now_ || hold_ > 0; }
     float next() noexcept {
-        const bool muting = held_ || hold_ > 0;
+        const bool m = muting();
         if (hold_ > 0) --hold_;
-        gain_ += coeff_ * ((muting ? 0.0f : 1.0f) - gain_);
+        gain_ += coeff_ * ((m ? 0.0f : 1.0f) - gain_);
         return gain_;
     }
 private:
     float fs_ = 48000.0f, coeff_ = 0.01f, gain_ = 1.0f;
-    int hold_ = 0; bool held_ = false;
+    int hold_ = 0; bool held_now_ = false;
+    std::atomic<bool>  held_{false}, timed_on_{false};
+    std::atomic<float> req_s_{-1.0f};
 };
 
 // -----------------------------------------------------------------------------
-//  3-second Record & Loop A/B audition. Pre-allocated stereo buffers.
+//  3-second Record & Loop A/B audition. Pre-allocated stereo buffers. After the
+//  recording it loops DRY / WET by itself until stop().
 // -----------------------------------------------------------------------------
 class AuditionRecorder {
 public:
@@ -1002,23 +1080,36 @@ public:
             dry_.assign(static_cast<std::size_t>(kMaxSampleRate) * kSeconds * 2, 0.0f);
             wet_.assign(static_cast<std::size_t>(kMaxSampleRate) * kSeconds * 2, 0.0f);
         }
-        state_.store(IDLE, std::memory_order_relaxed); pos_ = 0; len_ = 0;
+        state_.store(IDLE, std::memory_order_relaxed); request_.store(NO_REQUEST); pos_ = 0; len_ = 0;
     }
-    void start_record(float fs) noexcept { len_ = static_cast<int>(fs) * kSeconds; pos_ = 0; state_.store(RECORDING, std::memory_order_release); }
-    void start_loop() noexcept { pos_ = 0; state_.store(PLAY_DRY, std::memory_order_release); }
-    void stop() noexcept { state_.store(IDLE, std::memory_order_release); }
-    int state() const noexcept { return state_.load(std::memory_order_acquire); }
+    // UI thread: requests, applied by the audio thread on its next frame.
+    void start_record(float fs) noexcept {
+        req_len_.store(static_cast<int>(clampf(fs, 1.0f, static_cast<float>(kMaxSampleRate))) * kSeconds, std::memory_order_relaxed);
+        request_.store(RECORDING, std::memory_order_release);
+    }
+    void stop() noexcept { request_.store(IDLE, std::memory_order_release); }
+    int state() const noexcept {
+        const int r = request_.load(std::memory_order_acquire);
+        return r == NO_REQUEST ? state_.load(std::memory_order_acquire) : r;
+    }
     bool capturing() const noexcept { return state() == RECORDING; }
     bool playing() const noexcept { const int s = state(); return s == PLAY_DRY || s == PLAY_WET; }
+
+    // Audio thread.
     void capture(float dry_l, float dry_r, float wet_l, float wet_r) noexcept {
-        if (state() != RECORDING || pos_ >= len_) { if (pos_ >= len_ && state() == RECORDING) state_.store(IDLE, std::memory_order_release); return; }
-        const std::size_t i = static_cast<std::size_t>(pos_) * 2;
-        dry_[i] = dry_l; dry_[i + 1] = dry_r; wet_[i] = wet_l; wet_[i + 1] = wet_r;
-        ++pos_;
+        apply_request();
+        if (state_.load(std::memory_order_relaxed) != RECORDING) return;
+        if (pos_ < len_) {
+            const std::size_t i = static_cast<std::size_t>(pos_) * 2;
+            dry_[i] = dry_l; dry_[i + 1] = dry_r; wet_[i] = wet_l; wet_[i + 1] = wet_r;
+            ++pos_;
+        }
+        if (pos_ >= len_) { pos_ = 0; state_.store(PLAY_DRY, std::memory_order_release); }
     }
     // Overwrites the frame with the looped audition (alternating DRY / WET).
     void playback(float* frame, int nch) noexcept {
-        const int s = state();
+        apply_request();
+        const int s = state_.load(std::memory_order_relaxed);
         if ((s != PLAY_DRY && s != PLAY_WET) || len_ <= 0) return;
         const std::vector<float>& src = (s == PLAY_DRY) ? dry_ : wet_;
         const std::size_t i = static_cast<std::size_t>(pos_) * 2;
@@ -1028,8 +1119,17 @@ public:
         if (++pos_ >= len_) { pos_ = 0; state_.store(s == PLAY_DRY ? PLAY_WET : PLAY_DRY, std::memory_order_release); }
     }
 private:
+    static constexpr int NO_REQUEST = -1;
+    void apply_request() noexcept {
+        if (request_.load(std::memory_order_relaxed) == NO_REQUEST) return;
+        const int r = request_.exchange(NO_REQUEST, std::memory_order_acq_rel);
+        if (r == NO_REQUEST) return;
+        if (r == RECORDING) len_ = req_len_.load(std::memory_order_relaxed);
+        pos_ = 0;
+        state_.store(r, std::memory_order_release);
+    }
     std::vector<float> dry_, wet_;
-    std::atomic<int> state_{IDLE};
+    std::atomic<int> state_{IDLE}, request_{NO_REQUEST}, req_len_{0};
     int pos_ = 0, len_ = 0;
 };
 
@@ -1102,6 +1202,34 @@ struct Params {
     std::atomic<int>   mono_check{0};            // Collapse the monitored sum to mono.
     // Scene macro bookkeeping
     std::atomic<int>   scene{SCENE_TALK};
+
+    template <class P> static auto float_fields(P& p) noexcept {
+        return std::array{&p.output_trim_db, &p.ceiling_db, &p.gate_open_db, &p.hpf_hz, &p.deesser_depth_db,
+                          &p.collab_target_lufs, &p.collab_duck_db, &p.game_ceiling_db, &p.game_scoop_db, &p.bgm_pocket_db};
+    }
+    template <class P> static auto int_fields(P& p) noexcept {
+        return std::array{&p.zero_latency, &p.bypass, &p.character, &p.space_fx, &p.auto_mono, &p.upstream_denoiser,
+                          &p.gate_enabled, &p.whisper_comp, &p.presence_eq, &p.mic_muted, &p.bgm_safe_mode,
+                          &p.bgm_auto_swell, &p.mono_check, &p.scene};
+    }
+
+    // Every control a voice command (scene, reset, ...) can change, for an exact
+    // undo. The calibrated input gain and the licence scale are not part of it.
+    struct Snapshot { std::array<float, 10> f{}; std::array<int, 14> i{}; };
+    Snapshot snapshot() const noexcept {
+        Snapshot s;
+        const auto fs = float_fields(*this); const auto is = int_fields(*this);
+        for (std::size_t k = 0; k < fs.size(); ++k) s.f[k] = fs[k]->load();
+        for (std::size_t k = 0; k < is.size(); ++k) s.i[k] = is[k]->load();
+        return s;
+    }
+    // Puts back only what the command itself changed (before != after), so a
+    // knob moved by hand in the meantime keeps its position.
+    void undo(const Snapshot& before, const Snapshot& after) noexcept {
+        const auto fs = float_fields(*this); const auto is = int_fields(*this);
+        for (std::size_t k = 0; k < fs.size(); ++k) if (before.f[k] != after.f[k]) fs[k]->store(before.f[k]);
+        for (std::size_t k = 0; k < is.size(); ++k) if (before.i[k] != after.i[k]) is[k]->store(before.i[k]);
+    }
 
     void apply_scene(int scene_macro) noexcept {
         scene.store(scene_macro, std::memory_order_release);
@@ -1184,7 +1312,7 @@ public:
     CoughMute& cough() noexcept { return cough_; }
     LoudnessMeter& loudness() noexcept { return lufs_; }
     void attach_bus(SharedBus* bus) noexcept { bus_ = bus; }
-    int latency_samples() const noexcept { return limiter_.latency_samples(); }
+    int latency_samples() const noexcept { return latency_.load(std::memory_order_relaxed); }
 
     // Non-RT. Allocates everything once for kMaxSampleRate.
     void prepare(float fs, int nch) noexcept {
@@ -1203,7 +1331,7 @@ public:
         DenormalGuard ftz;
         if (nch < 1 || frames < 1 || !planar) return;
         if (nch > kMaxChannels) nch = kMaxChannels;
-        if (nch != nch_) { nch_ = nch; tele_.channels.store(nch_); }
+        if (nch != nch_) { nch_ = nch; tele_.channels.store(nch_); forget_applied_params(); }
         int done = 0;
         while (done < frames) {
             const int n = std::min(kMaxBlock, frames - done);
@@ -1220,19 +1348,32 @@ public:
         tele_.sample_rate.store(fs_);
     }
 
-    void reset_meters() noexcept { lufs_.reset(); tele_.reset_holds(); }
+    // UI thread; the loudness history itself is cleared by the audio thread.
+    void reset_meters() noexcept {
+        meter_reset_.store(true, std::memory_order_release);
+        tele_.lufs_m.store(kSilenceDb); tele_.lufs_s.store(kSilenceDb); tele_.lufs_i.store(kSilenceDb);
+        tele_.reset_holds();
+    }
     void start_calibration(float seconds = 10.0f) noexcept {
         calib_.set_character(params_.character.load());
         calib_.start(seconds);
     }
     // Apply a finished calibration result to the input gain (UI thread).
     bool commit_calibration() noexcept {
-        if (!calib_.done() || !calib_.result_ok()) return false;
+        if (!calib_.done() || !calib_.result_ok() || calib_.result_clipped()) return false;   // A clipped take is unusable.
         params_.input_gain_db.store(calib_.result_gain_db(), std::memory_order_release);
         return true;
     }
 
 private:
+    // The next block re-applies every knob to every channel (after a retune, or
+    // when channels appear that were not running while a knob was moved).
+    void forget_applied_params() noexcept {
+        constexpr float kUnset = 1.0e9f;
+        last_hpf_hz_ = kUnset; last_gate_db_ = kUnset; last_ceiling_db_ = kUnset; last_deess_ = kUnset;
+        last_mud_db_ = kUnset; last_notch_hz_ = kUnset; last_notch_db_ = kUnset;
+    }
+
     // ---- (Re)tune every stage for the current rate -------------------------
     void retune_all() noexcept {
         for (int c = 0; c < kMaxChannels; ++c) {
@@ -1258,9 +1399,12 @@ private:
         whisper_env_.set(5.0f, 120.0f, fs_);
         limiter_.prepare(fs_);
         limiter_.set_ceiling_db(mode_ == MODE_GAME ? params_.game_ceiling_db.load() : params_.ceiling_db.load());
-        limiter_.set_zero_latency(params_.zero_latency.load() != 0);
+        last_zero_lat_ = params_.zero_latency.load() != 0;
+        limiter_.set_zero_latency(last_zero_lat_);
+        latency_.store(limiter_.latency_samples(), std::memory_order_relaxed);
         fx_.retune(); fx_.clear();
         lufs_.prepare(fs_);
+        lufs_in_.prepare(fs_);
         calib_.prepare(fs_);
         bleep_.prepare(fs_);
         cough_.prepare(fs_);
@@ -1277,7 +1421,7 @@ private:
         duck_gain_ = 1.0f; swell_gain_ = 1.0f; pad_gain_ = 1.0f; leveler_gain_ = 1.0f; mono_mix_ = 0.0f;
         smooth_in_gain_ = db_to_lin(params_.input_gain_db.load());
         smooth_out_gain_ = db_to_lin(params_.output_trim_db.load());
-        last_notch_hz_ = 0.0f; last_notch_db_ = 0.0f; last_mud_db_ = 0.0f;
+        forget_applied_params();
         bgm_hint_samples_ = 0;
         music_like_samples_ = 0;
         mono_diff_samples_ = 0;
@@ -1286,6 +1430,10 @@ private:
     }
 
     void process_chunk(float** planar, int nch, int offset, int n) noexcept {
+        // ---- Requests from the UI / hotkey threads ----
+        if (mode_ == MODE_VOICE) { calib_.service(); bleep_.service(); cough_.service(); }
+        if (meter_reset_.load(std::memory_order_relaxed) && meter_reset_.exchange(false, std::memory_order_acq_rel)) lufs_.reset();
+
         // ---- Snapshot params once per chunk (atomic reads only) ----
         const bool bypass = params_.bypass.load(std::memory_order_acquire) != 0;
         const float pro = params_.pro_scale.load(std::memory_order_acquire);
@@ -1320,7 +1468,8 @@ private:
             gate_.set_threshold(gate_open, denoiser); last_gate_db_ = gate_open; last_denoiser_ = denoiser;
         }
         if (std::fabs(ceiling_db - last_ceiling_db_) > 0.01f) { limiter_.set_ceiling_db(ceiling_db); last_ceiling_db_ = ceiling_db; }
-        if (zero_lat != last_zero_lat_) { limiter_.set_zero_latency(zero_lat); last_zero_lat_ = zero_lat; }
+        if (zero_lat != last_zero_lat_) { limiter_.set_zero_latency(zero_lat); last_zero_lat_ = zero_lat;
+            latency_.store(limiter_.latency_samples(), std::memory_order_relaxed); }
         const float deess_depth = params_.deesser_depth_db.load();
         if (std::fabs(deess_depth - last_deess_) > 0.1f) { for (int c = 0; c < nch; ++c) deess_[c].set_depth_db(deess_depth); last_deess_ = deess_depth; }
         if (mode_ == MODE_VOICE) fx_.set_mode(space);
@@ -1357,7 +1506,7 @@ private:
             }
 
             // Calibration taps the raw (pre-gain) signal.
-            if (mode_ == MODE_VOICE && calib_.running()) {
+            if (mode_ == MODE_VOICE && calib_.measuring()) {
                 float mx = 0.0f;
                 for (int c = 0; c < nch; ++c) if (std::fabs(frame[c]) > std::fabs(mx)) mx = frame[c];
                 calib_.push(mx);
@@ -1385,12 +1534,12 @@ private:
 
             // ---- Emergency tools (UNIT 01 only) ----
             if (mode_ == MODE_VOICE) {
-                if (bleep_.active()) {
+                if (bleep_.sounding()) {
                     const float mute = bleep_.env_mute();
                     const float tone = bleep_.next();
                     for (int c = 0; c < nch; ++c) frame[c] = frame[c] * mute + tone;
                 }
-                if (cough_.active() || cough_gain_ < 0.999f) {
+                if (cough_.muting() || cough_gain_ < 0.999f) {
                     cough_gain_ = cough_.next();
                     for (int c = 0; c < nch; ++c) frame[c] *= cough_gain_;
                 }
@@ -1411,9 +1560,8 @@ private:
             // ---- Look-ahead brickwall limiter (shared GR across all ch) ----
             if (!bypass && mode_ != MODE_DIRECTOR && !bridge) {
                 limiter_.process_frame(frame, nch, guard_scale);
+                gr_min = std::min(gr_min, limiter_.gr_db());   // Stays 0 while the limiter is out of circuit.
             }
-            const float gr = limiter_.gr_db();
-            if (gr < gr_min) gr_min = gr;
 
             // ---- Audition capture / playback ----
             if (mode_ == MODE_VOICE) {
@@ -1479,9 +1627,10 @@ private:
             bus_->set_signal_present(rms_db > -60.0f);
             if (mode_ == MODE_VOICE) {
                 bus_->set_mic_muted(mic_muted);
-                bus_->set_cough_active(cough_.active());
-                // While muted or cough-muted the voice must not keep ducking others.
-                const bool silenced = mic_muted || cough_.active();
+                bus_->set_cough_active(cough_.muting());
+                // While muted or cough-muted the voice must not keep ducking others;
+                // in bypass the tracker is not running, so its last value is stale.
+                const bool silenced = mic_muted || cough_.muting() || bypass;
                 bus_->publish_voice_center(pitch_.center_hz(), silenced ? 0.0f : pitch_.activity());
             }
             bus_->beat();
@@ -1619,8 +1768,11 @@ private:
     // ---- UNIT 02 // COLLAB RIDER -------------------------------------------
     void process_collab_frame(float* frame, int nch, bool lfe, float target_lufs, float duck_db,
                               float voice_hz, float voice_act, float pro, float& duck_out) noexcept {
-        // Auto-leveling toward target (max +6 dB), driven by short-term LUFS.
-        const float st = lufs_.short_term();
+        // Auto-leveling toward target (max +6 dB), driven by the short-term LUFS of
+        // the unit's input. (Measured after its own gain it only got half way, and
+        // it worked against the output trim.)
+        lufs_in_.push_frame(frame, nch);
+        const float st = lufs_in_.short_term();
         float want_db = 0.0f;
         if (st > -60.0f) want_db = clampf(target_lufs - st, -12.0f, 6.0f);
         leveler_gain_ += leveler_coeff_ * (db_to_lin(want_db) - leveler_gain_);
@@ -1717,7 +1869,9 @@ private:
     Envelope form_env_, whisper_env_;
     LookaheadLimiter limiter_;
     SpaceFx fx_;
-    LoudnessMeter lufs_;
+    LoudnessMeter lufs_, lufs_in_;   // Output; UNIT 02 input for the leveler.
+    std::atomic<bool> meter_reset_{false};
+    std::atomic<int>  latency_{0};
     Calibrator calib_;
     Bleep bleep_;
     CoughMute cough_;

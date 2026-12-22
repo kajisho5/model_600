@@ -216,6 +216,7 @@ void CalibrationDialog::tick() {
     seg_->set_text(QString::number(static_cast<double>(progress) * 10.0, 'f', 1));
     ladder_->set_lit(static_cast<int>(std::floor(progress * static_cast<float>(ladder_->segments()) + 1e-4f)));
     if (c.done()) { timer_->stop(); show_result(); }
+    else if (c.aborted() && !c.running()) start();   // The sample rate changed: measure again from zero.
 }
 
 void CalibrationDialog::show_result() {
@@ -404,6 +405,23 @@ StudioConsole::StudioConsole(dsp::Engine* engine, SharedBus* bus, bool director,
 
 StudioConsole::~StudioConsole() = default;
 
+namespace {
+struct ModalScope {
+    explicit ModalScope(int& depth) : depth_(depth) { ++depth_; }
+    ~ModalScope() { --depth_; }
+    ModalScope(const ModalScope&) = delete;
+    ModalScope& operator=(const ModalScope&) = delete;
+    int& depth_;
+};
+} // namespace
+
+void StudioConsole::abort_modals() {
+    const auto dialogs = findChildren<QDialog*>();
+    for (QDialog* d : dialogs) d->reject();
+    const auto menus = findChildren<QMenu*>();
+    for (QMenu* m : menus) m->close();
+}
+
 QString StudioConsole::unit_number() const {
     if (director_) return QStringLiteral("05");
     switch (engine_->mode()) {
@@ -586,6 +604,7 @@ void StudioConsole::build_panel() {
         } else if (id == QLatin1String("report")) {
             connect(btn, &QAbstractButton::clicked, this, [this] {
                 flash_report_until_ = clock_.elapsed() + 1500;
+                const ModalScope modal(modal_depth_);   // The hook shows a message box.
                 if (on_export_karte) on_export_karte();
             });
         }
@@ -923,6 +942,7 @@ void StudioConsole::refresh() {
 }
 
 void StudioConsole::show_menu(const QPoint& global) {
+    const ModalScope modal(modal_depth_);
     QMenu menu(this);
     menu.setPalette(studio_palette());
     menu.setFont(font_body());
@@ -997,6 +1017,9 @@ void StudioConsole::showEvent(QShowEvent* e) {
 
 void StudioConsole::hideEvent(QHideEvent* e) {
     timer_->stop();   // 0.00 % CPU while hidden.
+    // Closed while a hold button is down: its release never arrives.
+    if (auto* b = buttons_.value(QStringLiteral("bleep")); b && b->isDown()) engine_->bleep().stop();
+    if (auto* b = buttons_.value(QStringLiteral("cough")); b && b->isDown()) engine_->cough().release();
     QDialog::hideEvent(e);
 }
 
@@ -1041,6 +1064,7 @@ void StudioConsole::panic_reset() {
 
 void StudioConsole::run_calibration() {
     if (engine_->calibrator().running()) return;
+    const ModalScope modal(modal_depth_);
     if (std::abs(engine_->params().input_gain_db.load()) > 0.05f) {
         const auto answer = QMessageBox::question(this, QStringLiteral("MODEL 600"),
             lang_ == UiLang::JA ? QStringLiteral("測定済みの入力ゲイン（%1 dB）を上書きしますか？").arg(fmt_signed(engine_->params().input_gain_db.load()))
@@ -1055,9 +1079,7 @@ void StudioConsole::run_calibration() {
 void StudioConsole::toggle_audition() {
     auto& a = engine_->audition();
     if (a.playing() || a.capturing()) { a.stop(); return; }
-    a.start_record(engine_->telemetry().sample_rate.load());
-    // The recorder flips to IDLE after 3 s; then loop DRY / processed.
-    QTimer::singleShot(dsp::AuditionRecorder::kSeconds * 1000 + 100, this, [this] { engine_->audition().start_loop(); });
+    a.start_record(engine_->telemetry().sample_rate.load());   // Records 3 s, then loops DRY / processed by itself.
 }
 
 } // namespace sw::model600::ui

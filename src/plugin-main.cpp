@@ -8,6 +8,7 @@
 //  post-stream "audio karte", and tears everything down cleanly on exit with
 //  an immediate abort of cross-process comms.
 // =============================================================================
+#include <atomic>
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <util/platform.h>
@@ -34,6 +35,8 @@ OBS_MODULE_USE_DEFAULT_LOCALE("model600", "en-US")
 // Adapters implemented in audio-filter.cpp.
 extern "C" void m600_register_filters(bool pro_edition);
 extern "C" void m600_persist_trims();
+void m600_ui_init();                            // audio-filter.cpp
+void m600_ui_shutdown();                        // audio-filter.cpp
 extern "C" void m600_set_license(void* lic);
 extern "C" void m600_hotkey_bleep();
 extern "C" void m600_hotkey_cough(bool pressed);
@@ -54,8 +57,9 @@ obs_hotkey_id g_hk_cough = OBS_INVALID_HOTKEY_ID;
 obs_hotkey_id g_hk_chapter = OBS_INVALID_HOTKEY_ID;
 obs_hotkey_id g_hk_echo = OBS_INVALID_HOTKEY_ID;
 
-std::int64_t g_stream_start_ms = 0;   // os_gettime_ns-based wall anchors.
-std::int64_t g_record_start_ms = 0;
+// os_gettime_ns-based wall anchors; also read on the hotkey thread.
+std::atomic<std::int64_t> g_stream_start_ms{0};
+std::atomic<std::int64_t> g_record_start_ms{0};
 
 std::int64_t now_ms() { return static_cast<std::int64_t>(os_gettime_ns() / 1000000ull); }
 
@@ -203,6 +207,8 @@ bool obs_module_load(void) {
     const license::Result lr = g_license->validate_offline();
     blog(LOG_INFO, "[MODEL 600] licence: %s", lr.message.toUtf8().constData());
 
+    m600_ui_init();
+
     // Register the 5 filters (DIRECTOR only in the Pro binary).
     m600_register_filters(is_pro_edition());
 
@@ -246,6 +252,7 @@ void obs_module_unload(void) {
     if (g_hk_chapter != OBS_INVALID_HOTKEY_ID) obs_hotkey_unregister(g_hk_chapter);
     if (g_hk_echo != OBS_INVALID_HOTKEY_ID) obs_hotkey_unregister(g_hk_echo);
     delete g_updater; g_updater = nullptr;
+    m600_ui_shutdown();
     m600_set_license(nullptr);
     delete g_license; g_license = nullptr;
     blog(LOG_INFO, "[MODEL 600] unloaded");
