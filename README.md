@@ -68,9 +68,14 @@ Extract `model600-Windows-<edition>.zip` into the OBS Studio install folder
 
 ### Requirements
 
-- OBS Studio 31 or later for the packaged macOS and Windows builds. They are
-  built against the OBS 31.1.1 SDK.
-- macOS 12 or later (Universal 2), or 64-bit Windows.
+- OBS Studio 31 or later for the packaged macOS and Windows builds. CI runs
+  them inside the official OBS Studio 33.0.3.
+- macOS 12 or later (Universal 2), or 64-bit Windows. OBS Studio 33 itself
+  needs macOS 13 or later.
+
+The builds use the OBS 31.1.1 SDK on purpose. OBS 32 and later refuse plug-ins
+made with an SDK newer than themselves, so a build against the 33 SDK would no
+longer load in OBS 31 and 32.
 
 ## Voice director (Pro)
 
@@ -160,7 +165,9 @@ SDK comes from your OBS installation, or from `tools/ci/obs_sdk.cmake`
 ### Continuous integration
 
 Every push builds and tests on Linux, Windows and macOS (Pro and Standard),
-plus the macOS release build with Xcode 26. The workflow is
+plus the macOS release build with Xcode 26. The Windows and macOS packages are
+then run inside the official OBS Studio release named by `OBS_LATEST`
+(`tools/ci/run_in_obs.py`). The workflow is
 `.github/workflows/build.yml`. Its artifacts:
 
 - `model600-Windows-<edition>.zip`: `obs-plugins/64bit/model600.dll`
@@ -192,9 +199,10 @@ network outage.
   Open JTalk and eSpeak NG. Accuracy with real voices, accuracy in Korean,
   Chinese and Indonesian, and response time on Intel Macs have not been
   measured.
-- **Not yet run in OBS on a real Mac or Windows PC.** CI confirms that the
-  plug-in loads into the real libobs on Linux, and it checks the macOS
-  installer and disk image.
+- **Not yet used in OBS on a real Mac or Windows PC.** CI starts the official
+  OBS Studio on virtual machines (Windows, and macOS on Apple silicon) with
+  every filter on a playing source. It does not check the sound, the panels on
+  screen, or a live microphone. Intel Macs have not been tried in OBS.
 - **The build downloads whisper.cpp and the model.** Offline, pass
   `-DMODEL600_WHISPER_MODEL_PATH=<path to ggml-base-q5_1.bin>`.
 - Open items on licensing, protection and OS setting repair are tracked in
