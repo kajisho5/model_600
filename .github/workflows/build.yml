@@ -172,7 +172,8 @@ jobs:
             cp THIRD_PARTY_NOTICES.md pkg/
             (cd pkg && 7z a -tzip "../dist/$name.zip" obs-plugins THIRD_PARTY_NOTICES.md >/dev/null)
           fi
-          unzip -l "dist/$name.zip"
+          # The Windows runner image no longer ships unzip.
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z l "dist/$name.zip"; else unzip -l "dist/$name.zip"; fi
 
       - name: Render GUI samples
         if: matrix.edition == 'pro'
