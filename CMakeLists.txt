@@ -119,8 +119,7 @@ set(MODEL600_SOURCES
     src/plugin-main.cpp
     src/audio-filter.cpp
     src/custom-ui-dialog.cpp
-    src/hw-panel.cpp
-    src/ui-widgets.cpp)
+    src/flow-ui.cpp)
 
 set(MODEL600_HEADERS
     src/shared-state.hpp
@@ -130,43 +129,18 @@ set(MODEL600_HEADERS
     src/update-checker.hpp
     src/os-conflict-shield.hpp
     src/custom-ui-dialog.hpp
-    src/hw-panel.hpp
-    src/ui-theme.hpp
-    src/ui-widgets.hpp)
+    src/flow-ui.hpp
+    src/ui-theme.hpp)
 
-# Bundled UI assets: Inter + Noto Sans JP subset (OFL 1.1) and the Blender-
-# rendered parts (tools/blender/render_parts.py). Served as :/m600/...
+# Bundled UI fonts: Inter + Noto Sans JP subset (OFL 1.1). Served as :/m600/...
+# The console itself is drawn in code (docs/design/v3).
 set(MODEL600_UI_RESOURCES
     resources/fonts/Inter-Regular.otf
     resources/fonts/Inter-Medium.otf
     resources/fonts/Inter-SemiBold.otf
     resources/fonts/Inter-Bold.otf
     resources/fonts/NotoSansJP-Subset-Regular.otf
-    resources/fonts/NotoSansJP-Subset-Bold.otf
-    resources/parts/fader_cap_v.png
-    resources/parts/fader_cap_h.png
-    resources/parts/knob.png
-    resources/parts/screw.png
-    resources/parts/led_off.png
-    resources/parts/led_green.png
-    resources/parts/led_amber.png
-    resources/parts/led_red.png
-    resources/parts/key_default.png
-    resources/parts/key_active.png
-    resources/parts/key_danger.png
-    resources/parts/key_primary.png)
-
-# GUI v2 hardware faceplates (docs/design/v2): Blender backgrounds, knob
-# filmstrips and part sprites, packed by docs/design/v2/pack_assets.py, which
-# also writes the file list. Served as :/m600/hw/...
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/hw/FILES.txt")
-    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/resources/hw/FILES.txt" MODEL600_HW_FILES)
-    list(TRANSFORM MODEL600_HW_FILES PREPEND "resources/")
-    list(APPEND MODEL600_UI_RESOURCES ${MODEL600_HW_FILES})
-else()
-    message(WARNING "resources/hw/FILES.txt is missing: run docs/design/v2/pack_assets.py. "
-                    "The console will fall back to plain drawing.")
-endif()
+    resources/fonts/NotoSansJP-Subset-Bold.otf)
 
 if(M600_PLUGIN_WHISPER)
     list(APPEND MODEL600_SOURCES src/voice-whisper.cpp src/voice-whisper.hpp src/voice-segmenter.hpp)
@@ -302,6 +276,18 @@ if(MODEL600_BUILD_TESTS)
     target_include_directories(m600_test_voice PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME voice COMMAND m600_test_voice)
 
+    # The console: controls, 20-second history and the messages it shows. Linux
+    # only, like obs_load: the OBS Qt builds have no headless platform plugin.
+    if(UNIX AND NOT APPLE)
+        add_executable(m600_test_gui tests/test_gui.cpp
+            src/custom-ui-dialog.cpp src/custom-ui-dialog.hpp src/flow-ui.cpp src/flow-ui.hpp)
+        target_include_directories(m600_test_gui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_definitions(m600_test_gui PRIVATE MODEL600_PRO_EDITION=1)
+        target_link_libraries(m600_test_gui PRIVATE Qt6::Widgets Threads::Threads rt)
+        add_test(NAME gui COMMAND m600_test_gui)
+        set_tests_properties(gui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120 RUN_SERIAL TRUE)
+    endif()
+
     # Loads the built plugin into the real libobs (headless Qt), like OBS does.
     if(MODEL600_BUILD_PLUGIN AND UNIX AND NOT APPLE)
         add_executable(m600_test_obs_load tests/test_obs_load.cpp)
@@ -338,8 +324,7 @@ if(MODEL600_BUILD_PORTABLE_CHECK)
     set(M600_PORTABLE_SOURCES
         tools/portable_check/portable_check.cpp
         src/custom-ui-dialog.cpp src/custom-ui-dialog.hpp
-        src/hw-panel.cpp src/hw-panel.hpp
-        src/ui-widgets.cpp src/ui-widgets.hpp
+        src/flow-ui.cpp src/flow-ui.hpp
         src/update-checker.hpp)
     if(WIN32)
         list(APPEND M600_PORTABLE_SOURCES src/voice-command-win.cpp)
@@ -366,10 +351,8 @@ if(MODEL600_BUILD_GUI_SAMPLES)
         tools/gui_samples/render_gui_samples.cpp
         src/custom-ui-dialog.cpp
         src/custom-ui-dialog.hpp
-        src/hw-panel.cpp
-        src/hw-panel.hpp
-        src/ui-widgets.cpp
-        src/ui-widgets.hpp)
+        src/flow-ui.cpp
+        src/flow-ui.hpp)
     target_include_directories(m600_render_gui_samples PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # The renderer documents every screen, UNIT 05 included.
     target_compile_definitions(m600_render_gui_samples PRIVATE MODEL600_PRO_EDITION=1)

@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="480" viewBox="0 0 1100 480" font-family="Inter, 'Noto Sans CJK JP', 'Noto Sans JP', sans-serif" style="font-variant-numeric: tabular-nums; white-space: pre"><rect width="1100" height="480" fill="#262B33"/>
+<text x="32" y="38" font-size="22" fill="#F1F3F5" font-weight="700" text-anchor="start" letter-spacing="0" >ボーカル</text>
+<text x="134" y="38" font-size="13" fill="#AAB4BF" font-weight="600" text-anchor="start" letter-spacing="0" >MODEL 600</text>
+<text x="1068" y="36" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >全体</text>
+<circle cx="1031" cy="31.5" r="4" fill="#AAB4BF" />
+<text x="1011" y="36" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >BGM</text>
+<circle cx="969.702" cy="31.5" r="4" fill="#AAB4BF" />
+<text x="949.702" y="36" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >ゲーム</text>
+<circle cx="899.702" cy="31.5" r="4" fill="#AAB4BF" />
+<text x="879.702" y="36" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >通話</text>
+<circle cx="842.702" cy="31.5" r="4" fill="#AAB4BF" />
+<text x="822.702" y="36" font-size="13" fill="#F1F3F5" font-weight="700" text-anchor="end" letter-spacing="0" >声</text>
+<circle cx="798.702" cy="31.5" r="4" fill="#F1F3F5" />
+<rect x="72" y="105.125" width="748" height="52.7083" rx="0" fill="#323943" />
+<line x1="72" y1="62" x2="820" y2="62" stroke="#4A535F" stroke-width="1" />
+<text x="62" y="66.5" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >0</text>
+<line x1="72" y1="105.125" x2="820" y2="105.125" stroke="#4A535F" stroke-width="1" />
+<text x="62" y="109.625" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >−9</text>
+<line x1="72" y1="157.833" x2="820" y2="157.833" stroke="#4A535F" stroke-width="1" />
+<text x="62" y="162.333" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >−20</text>
+<line x1="72" y1="253.667" x2="820" y2="253.667" stroke="#4A535F" stroke-width="1" />
+<text x="62" y="258.167" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >−40</text>
+<text x="82" y="125.125" font-size="13" fill="#F1F3F5" font-weight="600" text-anchor="start" letter-spacing="0" >ちょうどいい</text>
+<line x1="72" y1="292" x2="820" y2="292" stroke="#B9C4CF" stroke-width="2" />
+<text x="446" y="236" font-size="20" fill="#F5B83D" font-weight="700" text-anchor="middle" letter-spacing="0" >マイクの音が来ていません</text>
+<text x="446" y="262" font-size="14" fill="#F1F3F5" font-weight="500" text-anchor="middle" letter-spacing="0" >マイクのミュートと、OBS で選んだ入力を確認してください</text>
+<line x1="820" y1="58" x2="820" y2="296" stroke="#F1F3F5" stroke-width="2" />
+<text x="72" y="312" font-size="12" fill="#AAB4BF" font-weight="500" text-anchor="start" letter-spacing="0" >20秒前</text>
+<text x="820" y="312" font-size="12" fill="#F1F3F5" font-weight="700" text-anchor="middle" letter-spacing="0" >いま</text>
+<text x="848" y="124" font-size="66" fill="#F1F3F5" font-weight="700" text-anchor="start" letter-spacing="-2.5" >—</text>
+<text x="1068" y="124" font-size="18" fill="#AAB4BF" font-weight="600" text-anchor="end" letter-spacing="0" >dB</text>
+<text x="852" y="152" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="start" letter-spacing="0" >直近3秒の平均</text>
+<text x="1068" y="152" font-size="14" fill="#F1F3F5" font-weight="700" text-anchor="end" letter-spacing="0" >–– LUFS</text>
+<text x="852" y="174" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="start" letter-spacing="0" >抑えた量</text>
+<text x="1068" y="174" font-size="14" fill="#F1F3F5" font-weight="700" text-anchor="end" letter-spacing="0" >0.0 dB</text>
+<rect x="852" y="218" width="104" height="74" rx="6" fill="#343B45" />
+<text x="904" y="251.76" font-size="16" fill="#F1F3F5" font-weight="700" text-anchor="middle" letter-spacing="0" >ピー音</text>
+<text x="904" y="272.76" font-size="11" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" opacity=".85">押している間</text>
+<rect x="964" y="218" width="104" height="74" rx="6" fill="#343B45" />
+<text x="1016" y="251.76" font-size="16" fill="#F1F3F5" font-weight="700" text-anchor="middle" letter-spacing="0" >咳を消す</text>
+<text x="1016" y="272.76" font-size="11" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" opacity=".85">押している間</text>
+<text x="32" y="351" font-size="14" fill="#F1F3F5" font-weight="600" text-anchor="start" letter-spacing="0" >マイクの入力</text>
+<line x1="140" y1="346" x2="370" y2="346" stroke="#4A535F" stroke-width="4" stroke-linecap="round"/>
+<line x1="238.571" y1="337" x2="238.571" y2="355" stroke="#AAB4BF" stroke-width="1.5" />
+<line x1="238.571" y1="346" x2="271.429" y2="346" stroke="#F1F3F5" stroke-width="4" />
+<rect x="264.429" y="334" width="14" height="24" rx="3" fill="#F1F3F5" />
+<text x="436" y="351" font-size="15" fill="#F1F3F5" font-weight="700" text-anchor="end" letter-spacing="0" >+6.0</text>
+<text x="472" y="351" font-size="14" fill="#F1F3F5" font-weight="600" text-anchor="start" letter-spacing="0" >出力</text>
+<line x1="530" y1="346" x2="756" y2="346" stroke="#4A535F" stroke-width="4" stroke-linecap="round"/>
+<line x1="643" y1="337" x2="643" y2="355" stroke="#AAB4BF" stroke-width="1.5" />
+<line x1="643" y1="346" x2="643" y2="346" stroke="#F1F3F5" stroke-width="4" />
+<rect x="636" y="334" width="14" height="24" rx="3" fill="#F1F3F5" />
+<text x="804" y="351" font-size="15" fill="#F1F3F5" font-weight="700" text-anchor="end" letter-spacing="0" >0.0</text>
+<rect x="852" y="326" width="216" height="40" rx="6" fill="#F1F3F5" />
+<text x="960" y="351.04" font-size="14" fill="#262B33" font-weight="700" text-anchor="middle" letter-spacing="0" >10秒で自動調整</text>
+<text x="32" y="407" font-size="14" fill="#F1F3F5" font-weight="600" text-anchor="start" letter-spacing="0" >声の感じ</text>
+<rect x="140" y="385" width="220" height="34" rx="6" fill="#343B45" />
+<text x="182" y="406.68" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" >やわらか</text>
+<rect x="224" y="385" width="68" height="34" rx="6" fill="#F1F3F5" />
+<text x="258" y="406.68" font-size="13" fill="#262B33" font-weight="700" text-anchor="middle" letter-spacing="0" >放送</text>
+<text x="326" y="406.68" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" >大声</text>
+<text x="396" y="407" font-size="14" fill="#F1F3F5" font-weight="600" text-anchor="start" letter-spacing="0" >響き</text>
+<rect x="432" y="385" width="372" height="34" rx="6" fill="#343B45" />
+<rect x="432" y="385" width="54" height="34" rx="6" fill="#F1F3F5" />
+<text x="459" y="406.68" font-size="13" fill="#262B33" font-weight="700" text-anchor="middle" letter-spacing="0" >なし</text>
+<text x="523" y="406.68" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" >カラオケ</text>
+<text x="592" y="406.68" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" >お風呂</text>
+<text x="656" y="406.68" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" >ホール</text>
+<text x="714" y="406.68" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" >洞窟</text>
+<text x="772" y="406.68" font-size="13" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" >ラジオ</text>
+<rect x="852" y="385" width="216" height="34" rx="6" fill="#343B45" />
+<text x="960" y="406.68" font-size="13" fill="#F1F3F5" font-weight="700" text-anchor="middle" letter-spacing="0" >加工前の音と比べる</text>
+<text x="32" y="457.5" font-size="13" fill="#F1F3F5" font-weight="600" text-anchor="start" letter-spacing="0" >片側だけの声を中央に</text>
+<rect x="174" y="443" width="36" height="20" rx="10" fill="#F1F3F5" />
+<circle cx="200" cy="453" r="6.5" fill="#262B33" />
+<text x="218" y="457.5" font-size="13" fill="#F1F3F5" font-weight="600" text-anchor="start" letter-spacing="0" >オン</text>
+<text x="276" y="457.5" font-size="13" fill="#F1F3F5" font-weight="600" text-anchor="start" letter-spacing="0" >先読み</text>
+<rect x="327" y="440" width="120" height="26" rx="6" fill="#343B45" />
+<rect x="327" y="440" width="64" height="26" rx="6" fill="#F1F3F5" />
+<text x="359" y="457.32" font-size="12" fill="#262B33" font-weight="700" text-anchor="middle" letter-spacing="0" >1.5 ms</text>
+<text x="419" y="457.32" font-size="12" fill="#AAB4BF" font-weight="500" text-anchor="middle" letter-spacing="0" >0 ms</text>
+<text x="459" y="457.5" font-size="12" fill="#AAB4BF" font-weight="500" text-anchor="start" letter-spacing="0" >0 ms は音割れを防ぎにくくなります</text>
+<text x="1068" y="460" font-size="12" fill="#AAB4BF" font-weight="500" text-anchor="end" letter-spacing="0" >動作中  48 kHz  2 ch</text></svg>
