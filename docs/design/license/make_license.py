@@ -66,28 +66,28 @@ DEFS = ('<defs>'
 STATES = {
     "1_enter": dict(
         steps=("now", "off", "off"), key="7K4QX2M9RT", lamp=("amber", True), title="キーを入力してください",
-        body=["購入時に届いた M600- で始まるキーです。", "まとめて貼り付けることもできます。"],
+        body=["購入時に届いた SWL- で始まるキーです。", "まとめて貼り付けることもできます。"],
         note="10 / 20", seats=None, hint=["キーがない場合も、UNIT 01〜04 はそのまま使えます。"],
         buttons=(("閉じる", False), ("認証", None))),
     "2_verifying": dict(
         steps=("done", "now", "off"), key="7K4QX2M9RT5BHW8N3CVD", lamp=("amber", True), title="確認しています",
         body=["認証サーバーに問い合わせています。", "配信の音声には影響しません。"],
-        note="VERIFYING", seats=None, hint=["接続先  license.seventh-well.com"],
+        note="VERIFYING", seats=None, hint=["接続先  sw-audio.seventh-well.com"],
         buttons=(("中止", False), ("認証", None))),
     "3_success": dict(
         steps=("done", "done", "done"), key="7K4QX2M9RT5BHW8N3CVD", lamp=("green", True), title="認証しました",
         body=["UNIT 05 が使えるようになりました。", "次回からはネット接続なしで起動できます。"],
-        note="ACCEPTED", seats=1, hint=["あと 1 台の PC で使えます。"],
+        note="ACCEPTED", seats=1, hint=["あと 2 台の PC で使えます。"],
         buttons=(("", None), ("完了", True))),
     "4_typo": dict(
-        steps=("now", "off", "off"), key="7K4QX2M9RT5BHW8N3CVE", lamp=("red", True), title="キーが正しくありません",
-        body=["打ち間違いがあります。", "届いたキーと見比べて直してください。"],
+        steps=("done", "now", "off"), key="7K4QX2M9RT5BHW8N3CVE", lamp=("red", True), title="キーが見つかりません",
+        body=["サーバーに登録のないキーです。", "届いたキーと見比べて直してください。"],
         note="CHECK KEY", seats=None, hint=["O は 0、I と L は 1 に自動で直します。"],
         buttons=(("閉じる", False), ("認証", None))),
     "5_seat_limit": dict(
-        steps=("done", "now", "off"), key="7K4QX2M9RT5BHW8N3CVD", lamp=("red", True), title="2 台の PC で使用中です",
+        steps=("done", "now", "off"), key="7K4QX2M9RT5BHW8N3CVD", lamp=("red", True), title="3 台の PC で使用中です",
         body=["使わない方の PC でこの画面を開き、", "［解除］を押してから再試行してください。"],
-        note="PC LIMIT", seats=2, hint=["その PC がもう手元にない場合は", "seventh-well.com からご連絡ください。"],
+        note="PC LIMIT", seats=3, hint=["手元にない PC は、次のページで解除できます。", "sw-audio.seventh-well.com/manage"],
         buttons=(("閉じる", False), ("再試行", True))),
     "6_offline": dict(
         steps=("done", "now", "off"), key="7K4QX2M9RT5BHW8N3CVD", lamp=("red", True), title="サーバーに接続できません",
@@ -97,12 +97,12 @@ STATES = {
     "7_registered": dict(
         steps=("done", "done", "done"), key="*" * 15 + "N3CVD", lamp=("green", True), title="登録済みです",
         body=["この PC で UNIT 05 が使えます。", "別の PC に移すときは［解除］を押します。"],
-        note="LICENSED", seats=2, hint=["解除にはネット接続が必要です。"],
+        note="LICENSED", seats=None, hint=["解除にはネット接続が必要です。", "1 つのキーで 1 年に 3 回まで解除できます。"],
         buttons=(("解除", False), ("閉じる", True))),
     "8_seat_limit_en": dict(
-        steps=("done", "now", "off"), key="7K4QX2M9RT5BHW8N3CVD", lamp=("red", True), title="In use on 2 PCs",
+        steps=("done", "now", "off"), key="7K4QX2M9RT5BHW8N3CVD", lamp=("red", True), title="In use on 3 PCs",
         body=["Open this window on the PC you no longer", "use, press Deactivate, then try again."],
-        note="PC LIMIT", seats=2, hint=["No longer have that PC?", "Contact us at seventh-well.com."],
+        note="PC LIMIT", seats=3, hint=["No longer have that PC? Free it at", "sw-audio.seventh-well.com/manage"],
         buttons=(("Close", False), ("Retry", True))),
 }
 
@@ -119,11 +119,11 @@ def panel(s):
         o.append(sprite({"done": "led_on", "now": "led_idle", "off": "led_off"}[st], x, 40, 16, 16))
         o.append(mt.text(x, 64, f"{i + 1}  {lab}", 7.5, mt.INK, 700, "middle", 1.2))
 
-    # Key window: fixed M600 prefix, then four groups of five cells.
+    # Key window: fixed SWL prefix, then four groups of five cells.
     o.append(window(32, 100, 576, 100))
     o.append(mt.text(56, 128, "LICENSE KEY", 8.5, LCD_DIM, 700, "start", 1.4))
     o.append(mt.text(584, 128, s["note"], 8.5, LCD_DIM, 700, "end", 1.4))
-    o.append(mt.text(54, KEY_Y + 7, "M600", 18, LCD_DIM, 700, "start", 0.6))
+    o.append(mt.text(54, KEY_Y + 7, "SWL", 20, LCD_DIM, 700, "start", 0.6))
     for i in range(20):
         x = KEY_X + i * CELL + (i // 5) * GROUP_GAP + CELL / 2
         if i % 5 == 0:
@@ -148,7 +148,7 @@ def panel(s):
     n = s["seats"]
     seg = mt.seg_svg({"w": 38, "h": 46, "text": "-" if n is None else str(n)})
     o.append(f'<image href="data:image/svg+xml;base64,{base64.b64encode(seg.encode()).decode()}" x="495" y="250" width="38" height="46"/>')
-    o.append(mt.text(566, 281, "/ 2", 18, LCD_DIM, 700, "middle", 1))
+    o.append(mt.text(566, 281, "/ 3", 18, LCD_DIM, 700, "middle", 1))
 
     o.append(f'<path d="M32 338H608" stroke="{mt.INK_DIM}" stroke-opacity=".3"/>')
     o.append(lines(32, 382 if len(s["hint"]) > 1 else 390, s["hint"], 11, mt.INK_DIM))
