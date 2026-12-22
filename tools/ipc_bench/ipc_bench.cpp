@@ -43,7 +43,7 @@ struct Shared {
 #if defined(_WIN32)
 struct Link { HANDLE go = nullptr, done = nullptr; };
 static void notify(Link& l, bool to_engine) { SetEvent(to_engine ? l.go : l.done); }
-static bool wait_for(Link& l, bool to_engine) { return WaitForSingleObject(to_engine ? l.go : l.done, INFINITE) == WAIT_OBJECT_0; }
+static bool wait_for(Link& l, bool to_engine) { return WaitForSingleObject(to_engine ? l.go : l.done, to_engine ? INFINITE : 5000) == WAIT_OBJECT_0; }
 #else
 struct Link { int obs = -1, engine = -1; sem_t *go = nullptr, *done = nullptr; };
 static void notify(Link& l, bool to_engine) { if (l.go) { if (sem_post(to_engine ? l.go : l.done) != 0) die("sem_post"); return; } const char b = 1; if (write(to_engine ? l.obs : l.engine, &b, 1) != 1) die("write"); }
@@ -91,10 +91,12 @@ static void print_row(const char* name, bool load, std::vector<double> all) {
 static void measure(const char* self, int secs, bool high, bool load, bool obs_high = false, bool use_sem = false) {
     std::vector<Link> links(kFilters);
 #if defined(_WIN32)
-    const std::string id = std::to_string(GetCurrentProcessId()) + (high ? "h" : "n") + (load ? "l" : "i");
+    static int serial = 0;   // 測定ごとに別の名前にする（前の測定の終了フラグを読まないように）
+    const std::string id = std::to_string(GetCurrentProcessId()) + "_" + std::to_string(serial++) + "_";
+    (void)use_sem;
     HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Shared), ("m600b_" + id).c_str());
     auto* sh = map ? static_cast<Shared*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0)) : nullptr;
-    if (!sh) die("shared memory");
+    if (!sh || GetLastError() == ERROR_ALREADY_EXISTS) die("shared memory");
     for (int i = 0; i < kFilters; ++i) {
         links[i].go = CreateEventA(nullptr, FALSE, FALSE, ("m600b_g" + id + std::to_string(i)).c_str());
         links[i].done = CreateEventA(nullptr, FALSE, FALSE, ("m600b_d" + id + std::to_string(i)).c_str());
@@ -152,7 +154,7 @@ static void measure(const char* self, int secs, bool high, bool load, bool obs_h
     sh->quit = 1;
     for (auto& l : links) notify(l, true);
 #if defined(_WIN32)
-    WaitForSingleObject(pi.hProcess, 10000);
+    if (WaitForSingleObject(pi.hProcess, 10000) != WAIT_OBJECT_0) die("engine did not exit");
 #else
     int st = 0; waitpid(child, &st, 0);
 #endif

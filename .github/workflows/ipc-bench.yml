@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [windows-latest]   # Mac は run 50980810519 で測る
     steps:
       - uses: actions/checkout@v4
 
