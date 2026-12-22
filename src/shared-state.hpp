@@ -132,17 +132,27 @@ struct alignas(128) InstanceSlot {
     std::atomic<float> sample_peak_db;
 
     // Pad to a clean 128-byte footprint so sizeof() stays deterministic.
-    std::atomic<std::int32_t> slot_reserved2;
+    // Random id of the owning SharedBus, so an instance can tell whether the slot
+    // is still its own. Former slot_reserved2 word: the ABI is unchanged.
+    std::atomic<std::int32_t> owner_token;
     std::atomic<std::int32_t> slot_reserved3;
     std::atomic<std::int32_t> slot_reserved4;
     std::atomic<std::int32_t> slot_reserved5;
     std::atomic<std::int32_t> slot_reserved6;
 
+    // Frees the slot. heartbeat_us is cleared last: claim_slot() only takes a
+    // free slot whose heartbeat is 0 (or expired), so nobody can claim it while
+    // it is still being wiped.
     void reset() noexcept {
-        in_use.store(0, std::memory_order_relaxed);
+        reset_fields();
+        in_use.store(0, std::memory_order_release);
+        heartbeat_us.store(0, std::memory_order_release);
+    }
+
+    // Everything except the ownership words (in_use / heartbeat_us).
+    void reset_fields() noexcept {
         pid.store(0, std::memory_order_relaxed);
         mode.store(MODE_VOICE, std::memory_order_relaxed);
-        heartbeat_us.store(0, std::memory_order_relaxed);
         true_peak_db.store(-120.0f, std::memory_order_relaxed);
         rms_db.store(-120.0f, std::memory_order_relaxed);
         short_term_lufs.store(-120.0f, std::memory_order_relaxed);
@@ -156,7 +166,7 @@ struct alignas(128) InstanceSlot {
         is_loud_now.store(0, std::memory_order_relaxed);
         cough_active.store(0, std::memory_order_relaxed);
         sample_peak_db.store(-120.0f, std::memory_order_relaxed);
-        slot_reserved2.store(0, std::memory_order_relaxed);
+        owner_token.store(0, std::memory_order_relaxed);
         slot_reserved3.store(0, std::memory_order_relaxed);
         slot_reserved4.store(0, std::memory_order_relaxed);
         slot_reserved5.store(0, std::memory_order_relaxed);
@@ -244,6 +254,8 @@ public:
         if (view_) return true;
         if (!map_shared_region()) return false;
         perform_init_handshake();
+        mode_ = mode;
+        token_ = make_token();
         my_slot_index_ = claim_slot(mode);
         if (my_slot_index_ < 0) { unmap_shared_region(); return false; }
         // Start the OBS-independent maintenance thread exactly once per process.
@@ -254,7 +266,7 @@ public:
     // Detach from the bus and release our slot. Idempotent.
     void shutdown() noexcept {
         stop_maintenance_thread();
-        if (view_ && my_slot_index_ >= 0) {
+        if (view_ && my_slot_index_ >= 0 && owns_slot()) {
             view_->unit_slots[my_slot_index_].reset();
         }
         unmap_shared_region();
@@ -309,6 +321,7 @@ public:
                            float gr_db, float duck_db, float out_energy,
                            bool loud_now) noexcept {
         if (!valid()) return;
+        last_audio_us_.store(now_us(), std::memory_order_release);
         auto& s = view_->unit_slots[my_slot_index_];
         s.true_peak_db.store(true_peak_db, std::memory_order_release);
         s.rms_db.store(rms_db, std::memory_order_release);
@@ -416,6 +429,20 @@ public:
         if (!view_ || mode < 0 || mode >= kModeCount) return;
         view_->trim_value_db[mode].store(trim_db, std::memory_order_release);
         view_->trim_revision[mode].fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    // Current revision for `mode`. A new unit starts from here, so a trim left on
+    // the bus by an earlier session never overrides its saved setting.
+    std::uint32_t trim_revision(Mode mode) const noexcept {
+        if (!view_ || mode < 0 || mode >= kModeCount) return 0;
+        return view_->trim_revision[mode].load(std::memory_order_acquire);
+    }
+
+    // A unit reports a trim that was changed on its side, so the UNIT 05 fader
+    // shows it. No revision bump: this is a read-back, not a remote command.
+    void report_trim(Mode mode, float trim_db) noexcept {
+        if (!view_ || mode < 0 || mode >= kModeCount) return;
+        view_->trim_value_db[mode].store(trim_db, std::memory_order_release);
     }
 
     // A child unit polls for a revision change; returns true (and the new value)
@@ -556,29 +583,49 @@ private:
         }
     }
 
-    // Claim a free slot (or reclaim one whose owner died). GC of stale slots
-    // happens inline here so a crashed sibling never blocks a new instance.
-    int claim_slot(Mode mode) noexcept {
+    // Slot is free to take: released (heartbeat 0) or its owner stopped beating.
+    // A heartbeat far in the future comes from before a reboot (file fallback).
+    static bool expired(std::int64_t heartbeat, std::int64_t t) noexcept {
+        return heartbeat == 0 || t - heartbeat > kHeartbeatGcUs || heartbeat - t > kHeartbeatGcUs;
+    }
+
+    std::int32_t make_token() const noexcept {
+        static std::atomic<std::uint32_t> serial{0};
+        std::uint64_t v = static_cast<std::uint64_t>(now_us()) ^ (static_cast<std::uint64_t>(self_pid()) << 32);
+        v += 0x9E3779B97F4A7C15ull * (serial.fetch_add(1, std::memory_order_relaxed) + 1u);
+        v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ull;
+        v ^= v >> 31;
+        const auto t = static_cast<std::int32_t>(v & 0x7FFFFFFFu);
+        return t ? t : 1;
+    }
+
+    bool owns_slot() const noexcept {
+        const auto& s = view_->unit_slots[my_slot_index_];
+        return s.in_use.load(std::memory_order_acquire) != 0 &&
+               s.owner_token.load(std::memory_order_acquire) == token_;
+    }
+
+    // Take slot `i` if it is free or abandoned. The heartbeat CAS is the lock:
+    // exactly one contender can move an expired heartbeat to "now".
+    bool try_claim(std::size_t i, Mode mode) noexcept {
+        auto& s = view_->unit_slots[i];
         const std::int64_t t = now_us();
-        const std::int32_t pid = self_pid();
-        for (std::size_t i = 0; i < kMaxSlots; ++i) {
-            auto& s = view_->unit_slots[i];
-            const bool busy = s.in_use.load(std::memory_order_acquire) != 0;
-            const bool stale = busy &&
-                (t - s.heartbeat_us.load(std::memory_order_acquire) > kHeartbeatGcUs);
-            if (!busy || stale) {
-                std::int32_t expected = busy ? 1 : 0;
-                if (s.in_use.compare_exchange_strong(
-                        expected, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
-                    s.reset();
-                    s.in_use.store(1, std::memory_order_release);
-                    s.pid.store(pid, std::memory_order_release);
-                    s.mode.store(mode, std::memory_order_release);
-                    s.heartbeat_us.store(t, std::memory_order_release);
-                    return static_cast<int>(i);
-                }
-            }
-        }
+        std::int64_t hb = s.heartbeat_us.load(std::memory_order_acquire);
+        if (!expired(hb, t)) return false;
+        if (!s.heartbeat_us.compare_exchange_strong(hb, t, std::memory_order_acq_rel, std::memory_order_acquire))
+            return false;
+        s.reset_fields();
+        s.pid.store(self_pid(), std::memory_order_release);
+        s.mode.store(mode, std::memory_order_release);
+        s.owner_token.store(token_, std::memory_order_release);
+        s.in_use.store(1, std::memory_order_release);
+        return true;
+    }
+
+    // Claim a free slot (or reclaim one whose owner died).
+    int claim_slot(Mode mode) noexcept {
+        for (std::size_t i = 0; i < kMaxSlots; ++i)
+            if (try_claim(i, mode)) return static_cast<int>(i);
         return -1; // All 16 slots are live.
     }
 
@@ -603,10 +650,43 @@ private:
             const auto nowt = steady_clock::now();
             const float dt = static_cast<float>(duration_cast<microseconds>(nowt - prev_tick).count()) * 1.0e-6f;
             prev_tick = nowt;
+            keep_own_slot();   // First: after a sleep our own heartbeat is old too.
             gc_and_decay();
-            update_summing_guard(dt);
-            beat(); // Keep our own slot fresh even when audio is paused.
+            if (leads_guard()) update_summing_guard(dt);
         }
+    }
+
+    // Keeps our slot alive even when audio is paused. If another process freed it
+    // while this one was suspended (system sleep, debugger), take a slot again.
+    void keep_own_slot() noexcept {
+        if (!owns_slot()) {
+            const int i = claim_slot(mode_);
+            if (i < 0) return;
+            my_slot_index_.store(i, std::memory_order_release);
+        }
+        beat();
+        // The source delivers no audio (paused, unplugged): the last block's
+        // values must not keep ducking the other units or freeze the meters.
+        if (now_us() - last_audio_us_.load(std::memory_order_acquire) > kMeterDecayUs) {
+            auto& s = view_->unit_slots[my_slot_index_];
+            decay_meters(s);
+            s.voice_activity.store(0.0f, std::memory_order_release);
+            s.signal_present.store(0, std::memory_order_release);
+            s.is_loud_now.store(0, std::memory_order_release);
+            s.cough_active.store(0, std::memory_order_release);
+        }
+    }
+
+    // One instance drives the shared guard follower; if all of them did, its
+    // attack and release would run once per loaded unit and be that much faster.
+    bool leads_guard() const noexcept {
+        const std::int64_t t = now_us();
+        for (int i = 0; i < my_slot_index_; ++i) {
+            const auto& s = view_->unit_slots[i];
+            if (s.in_use.load(std::memory_order_acquire) != 0 &&
+                !expired(s.heartbeat_us.load(std::memory_order_acquire), t)) return false;
+        }
+        return true;
     }
 
     // Free slots whose owner stopped beating; decay stale meters toward silence.
@@ -615,23 +695,28 @@ private:
         for (std::size_t i = 0; i < kMaxSlots; ++i) {
             auto& s = view_->unit_slots[i];
             if (s.in_use.load(std::memory_order_acquire) == 0) continue;
-            const std::int64_t age = t - s.heartbeat_us.load(std::memory_order_acquire);
-            if (age > kHeartbeatGcUs) {
-                s.reset(); // Crashed owner -> reclaim.
+            std::int64_t hb = s.heartbeat_us.load(std::memory_order_acquire);
+            if (expired(hb, t)) {
+                // Crashed owner -> reclaim. Same CAS as try_claim(), so a slot that
+                // was just claimed (or woke up) is never wiped.
+                if (hb != 0 && s.heartbeat_us.compare_exchange_strong(
+                        hb, t, std::memory_order_acq_rel, std::memory_order_acquire))
+                    s.reset();
                 continue;
             }
-            if (age > kMeterDecayUs) {
-                // Exponential decay of visible meters toward -120 dB / 0 energy.
-                decay_toward(s.true_peak_db, -120.0f, 0.5f);
-                decay_toward(s.sample_peak_db, -120.0f, 0.5f);
-                decay_toward(s.rms_db, -120.0f, 0.5f);
-                decay_toward(s.short_term_lufs, -120.0f, 0.5f);
-                decay_toward(s.gr_db, 0.0f, 0.5f);
-                decay_toward(s.duck_db, 0.0f, 0.5f);
-                s.output_energy.store(s.output_energy.load(std::memory_order_relaxed) * 0.5f,
-                                      std::memory_order_release);
-            }
+            if (t - hb > kMeterDecayUs) decay_meters(s);
         }
+    }
+
+    // Exponential decay of visible meters toward -120 dB / 0 energy.
+    static void decay_meters(InstanceSlot& s) noexcept {
+        decay_toward(s.true_peak_db, -120.0f, 0.5f);
+        decay_toward(s.sample_peak_db, -120.0f, 0.5f);
+        decay_toward(s.rms_db, -120.0f, 0.5f);
+        decay_toward(s.short_term_lufs, -120.0f, 0.5f);
+        decay_toward(s.gr_db, 0.0f, 0.5f);
+        decay_toward(s.duck_db, 0.0f, 0.5f);
+        s.output_energy.store(s.output_energy.load(std::memory_order_relaxed) * 0.5f, std::memory_order_release);
     }
 
     static void decay_toward(std::atomic<float>& v, float target, float coeff) noexcept {
@@ -675,7 +760,10 @@ private:
 
     // ---- State --------------------------------------------------------------
     BusLayout* view_ = nullptr;
-    int        my_slot_index_ = -1;
+    std::atomic<int> my_slot_index_{-1};      // Moves only if the slot was lost.
+    Mode         mode_ = MODE_VOICE;
+    std::int32_t token_ = 0;
+    std::atomic<std::int64_t> last_audio_us_{0};
     bool       created_ = false;
     bool       used_posix_shm_ = false;
 #if defined(_WIN32)

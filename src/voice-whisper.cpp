@@ -205,7 +205,12 @@ void WhisperVoiceBridge::start() {
 }
 
 void WhisperVoiceBridge::stop() {
-    if (!running_.exchange(false)) return;
+    {
+        // Under the lock: a recognizer thread between its predicate check and
+        // the actual wait would miss the notify, and the join below would hang.
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!running_.exchange(false)) return;
+    }
     cv_.notify_all();
     if (capture_.joinable()) capture_.join();
     if (recognize_.joinable()) recognize_.join();

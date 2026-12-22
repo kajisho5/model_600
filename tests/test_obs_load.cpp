@@ -10,21 +10,32 @@
 //  error, a missing filter, a null source / properties, or an error-level log
 //  line from the plugin.
 // =============================================================================
+#include <cmath>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QKeyEvent>
+#include <QPointer>
+#include <QTimer>
+#include <QWidget>
+
+#include "shared-state.hpp"
 
 #include <obs.h>
 #include <obs-module.h>
 #include <obs-nix-platform.h>
 
 #include <X11/Xlib.h>   // After Qt: Xlib's macros (None, Bool, ...) clash with Qt headers.
+#undef KeyPress          // X11 macros that shadow QEvent::KeyPress / KeyRelease.
+#undef KeyRelease
 
 namespace {
 
@@ -42,6 +53,157 @@ void pump(int ms) {
     QElapsedTimer t;
     t.start();
     while (t.elapsed() < ms) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+}
+
+// --- Behaviour checks against live filters ----------------------------------
+int g_checks_failed = 0;
+void check(bool ok, const char* what) {
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) ++g_checks_failed;
+}
+
+// Minimal audio input so the filters run inside a real libobs audio path.
+const char* tone_name(void*) { return "m600 test tone"; }
+void* tone_create(obs_data_t*, obs_source_t* src) { return src; }
+void tone_destroy(void*) {}
+
+void feed(obs_source_t* parent, int blocks) {
+    static std::uint64_t ts = 1000000000ull;
+    std::vector<float> l(480, 0.1f), r(480, 0.1f);
+    for (int b = 0; b < blocks; ++b) {
+        obs_source_audio a = {};
+        a.data[0] = reinterpret_cast<const std::uint8_t*>(l.data());
+        a.data[1] = reinterpret_cast<const std::uint8_t*>(r.data());
+        a.frames = 480;
+        a.speakers = SPEAKERS_STEREO;
+        a.format = AUDIO_FORMAT_FLOAT_PLANAR;
+        a.samples_per_sec = 48000;
+        a.timestamp = ts;
+        ts += 10000000ull;
+        obs_source_output_audio(parent, &a);
+    }
+}
+
+// Presses the filter's "open console" property button and returns the window.
+QWidget* open_console(obs_source_t* filter) {
+    const QWidgetList before = QApplication::topLevelWidgets();
+    obs_properties_t* props = obs_source_properties(filter);
+    obs_property_button_clicked(obs_properties_get(props, "open_console"), filter);
+    obs_properties_destroy(props);
+    pump(200);
+    for (QWidget* w : QApplication::topLevelWidgets())
+        if (!before.contains(w) && w->isVisible() && w->inherits("QDialog")) return w;
+    return nullptr;
+}
+
+void key(QWidget* w, int k) {
+    QKeyEvent down(QEvent::KeyPress, k, Qt::NoModifier), up(QEvent::KeyRelease, k, Qt::NoModifier);
+    QApplication::sendEvent(w, &down);
+    QApplication::sendEvent(w, &up);
+}
+
+double saved_double(obs_source_t* s, const char* k) {
+    obs_data_t* d = obs_source_get_settings(s);
+    const double v = obs_data_get_double(d, k);
+    obs_data_release(d);
+    return v;
+}
+bool saved_bool(obs_source_t* s, const char* k) {
+    obs_data_t* d = obs_source_get_settings(s);
+    const bool v = obs_data_get_bool(d, k);
+    obs_data_release(d);
+    return v;
+}
+
+void behaviour_checks() {
+    using namespace sw::model600;
+    static obs_source_info tone = {};
+    tone.id = "m600_test_tone";
+    tone.type = OBS_SOURCE_TYPE_INPUT;
+    tone.output_flags = OBS_SOURCE_AUDIO;
+    tone.get_name = tone_name;
+    tone.create = tone_create;
+    tone.destroy = tone_destroy;
+    obs_register_source(&tone);
+    obs_source_t* parent = obs_source_create_private("m600_test_tone", "tone", nullptr);
+
+    {   // Console-only controls must reach the saved scene.
+        obs_source_t* f = obs_source_create_private("model600_collab_rider", "collab", nullptr);
+        QWidget* con = open_console(f);
+        QWidget* knob = con ? con->findChild<QWidget*>(QStringLiteral("knob_target")) : nullptr;
+        const double before = saved_double(f, "collab_target_lufs");
+        if (knob) key(knob, Qt::Key_Up);
+        pump(600);
+        check(knob && saved_double(f, "collab_target_lufs") != before, "console: target loudness is saved");
+        QPointer<QWidget> alive(con);
+        obs_source_release(f);                      // Removed while its console is open.
+        pump(500);
+        check(alive.isNull(), "console closes when its filter is removed");
+    }
+    {
+        obs_source_t* f = obs_source_create_private("model600_vocal_master", "voice", nullptr);
+        QWidget* con = open_console(f);
+        auto* lat = con ? con->findChild<QAbstractButton*>(QStringLiteral("toggle_latency")) : nullptr;
+        if (lat) lat->click();
+        pump(600);
+        check(lat && saved_bool(f, "zero_latency"), "console: zero latency is saved");
+
+        // Removed while the modal calibration dialog runs its nested event loop.
+        auto* cal = con ? con->findChild<QAbstractButton*>(QStringLiteral("button_cal")) : nullptr;
+        QTimer::singleShot(300, qApp, [f] { obs_source_release(f); });
+        QPointer<QWidget> alive(con);
+        if (cal) cal->click();                      // Returns once the dialog is gone.
+        pump(800);
+        check(alive.isNull(), "filter removed during calibration: windows close, no crash");
+    }
+    for (const char* id : {"model600_game_impact", "model600_bgm_pocket", "model600_stream_director"}) {
+        obs_source_t* f = obs_source_create_private(id, id, nullptr);
+        if (!f || !obs_source_get_display_name(id)) { obs_source_release(f); continue; }   // UNIT 05 is Pro only.
+        QPointer<QWidget> con(open_console(f));
+        check(!con.isNull(), id);
+        if (con && qEnvironmentVariableIsSet("M600_SHOTS"))
+            con->grab().save(qEnvironmentVariable("M600_SHOTS") + QLatin1Char('/') + QLatin1String(id) + QStringLiteral(".png"));
+        obs_source_release(f);
+        pump(200);
+        check(con.isNull(), "  and closes with its filter");
+    }
+    if (obs_source_get_display_name("model600_stream_director")) {   // SCENE on UNIT 05 did nothing to the other units.
+        obs_source_t* voice = obs_source_create_private("model600_vocal_master", "voice2", nullptr);
+        obs_source_t* dir = obs_source_create_private("model600_stream_director", "director", nullptr);
+        QWidget* con = open_console(dir);
+        QWidget* sel = con ? con->findChild<QWidget*>(QStringLiteral("selector_scene")) : nullptr;
+        if (sel) key(sel, Qt::Key_Right);           // TALK -> SINGING.
+        pump(600);
+        obs_data_t* d = obs_source_get_settings(voice);
+        check(sel && obs_data_get_int(d, "space_fx") == 3, "UNIT 05 scene reaches the vocal unit (HALL)");
+        obs_data_release(d);
+        obs_source_release(dir);
+        obs_source_release(voice);
+        pump(300);
+    }
+    {   // A trim left on the bus by an earlier session must not override the saved one.
+        SharedBus remote;
+        remote.open(MODE_DIRECTOR);
+        remote.push_trim(MODE_BGM, -9.0f);
+        obs_data_t* d = obs_data_create();
+        obs_data_set_double(d, "output_trim", -3.0);
+        obs_source_t* f = obs_source_create_private("model600_bgm_pocket", "bgm", d);
+        obs_data_release(d);
+        obs_source_filter_add(parent, f);
+        feed(parent, 5);
+        pump(600);
+        check(std::abs(saved_double(f, "output_trim") + 3.0) < 0.01, "saved trim survives a stale bus value");
+        check(std::abs(remote.raw()->trim_value_db[MODE_BGM].load() + 3.0f) < 0.01f, "unit trim is shown on the bus for UNIT 05");
+        remote.push_trim(MODE_BGM, -5.0f);
+        feed(parent, 5);
+        pump(600);
+        check(std::abs(saved_double(f, "output_trim") + 5.0) < 0.01, "UNIT 05 fader still moves the unit");
+        obs_source_filter_remove(parent, f);
+        obs_source_release(f);
+        pump(100);
+    }
+    obs_source_release(parent);
+    pump(200);
 }
 
 } // namespace
@@ -124,6 +286,9 @@ int main(int argc, char** argv) {
         obs_source_release(src);
         obs_data_release(defaults);
     }
+
+    behaviour_checks();
+    fails += g_checks_failed;
 
     pump(300);
     obs_shutdown();                                 // Unloads the module (obs_module_unload).

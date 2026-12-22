@@ -131,6 +131,12 @@ public:
     void set_pinned(bool on) { toggle_pin(on); }
     void set_compact(bool on) { toggle_mini(on); }
 
+    // A dialog or menu of this console is running its own event loop, so the
+    // console is on the call stack and must not be deleted yet. The host calls
+    // abort_modals() and tries again once the stack has unwound.
+    bool in_modal() const noexcept { return modal_depth_ > 0; }
+    void abort_modals();
+
     // Host hooks.
     std::function<void()> on_request_chapter;
     std::function<void(int /*scene*/)> on_scene_macro;
@@ -181,6 +187,7 @@ private:
     bool director_, pro_;
     UiLang lang_ = UiLang::JA;
     QTimer* timer_ = nullptr;
+    int  modal_depth_ = 0;
     bool mini_ = false;
     bool pinned_ = false;
     QString update_version_;

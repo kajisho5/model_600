@@ -286,6 +286,18 @@ if(MODEL600_BUILD_TESTS)
     endif()
     add_test(NAME dsp COMMAND m600_test_dsp)
 
+    # Bugs found by review: one check per user-visible symptom.
+    add_executable(m600_test_regressions tests/test_regressions.cpp)
+    target_include_directories(m600_test_regressions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    find_package(Threads REQUIRED)
+    target_link_libraries(m600_test_regressions PRIVATE Threads::Threads)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(m600_test_regressions PRIVATE rt)
+    endif()
+    add_test(NAME regressions COMMAND m600_test_regressions)
+    # The tests share the machine-wide bus, so they must not overlap.
+    set_tests_properties(dsp regressions PROPERTIES RUN_SERIAL TRUE)
+
     add_executable(m600_test_voice tests/test_voice.cpp)
     target_include_directories(m600_test_voice PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME voice COMMAND m600_test_voice)
@@ -294,7 +306,8 @@ if(MODEL600_BUILD_TESTS)
     if(MODEL600_BUILD_PLUGIN AND UNIX AND NOT APPLE)
         add_executable(m600_test_obs_load tests/test_obs_load.cpp)
         find_package(X11 REQUIRED)
-        target_link_libraries(m600_test_obs_load PRIVATE OBS::libobs Qt6::Widgets X11::X11)
+        target_include_directories(m600_test_obs_load PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(m600_test_obs_load PRIVATE OBS::libobs Qt6::Widgets X11::X11 rt)
         add_dependencies(m600_test_obs_load model600)
         if(MODEL600_PRO_EDITION)
             set(m600_expected_filters 5)
@@ -306,7 +319,7 @@ if(MODEL600_BUILD_TESTS)
         # Needs an X display: CI runs ctest under xvfb-run.
         add_test(NAME obs_load COMMAND m600_test_obs_load $<TARGET_FILE:model600>
                  "${m600_obs_dir}/data" "${m600_obs_dir}/config" ${m600_expected_filters})
-        set_tests_properties(obs_load PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+        set_tests_properties(obs_load PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120 RUN_SERIAL TRUE)
     endif()
 
     if(MODEL600_WHISPER_TESTS)

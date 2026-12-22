@@ -139,6 +139,7 @@ public:
 
     bool start() {
         if (running_.exchange(true)) return true;
+        stream_ = new TapAudioStream(tap_, src_rate_);   // Owned here: stop() uses it while run() is live.
         thread_ = std::thread([this] { run(); });
         return true;
     }
@@ -146,17 +147,21 @@ public:
         if (!running_.exchange(false)) return;
         if (stream_) stream_->stop();
         if (thread_.joinable()) thread_.join();
+        if (stream_) { stream_->Release(); stream_ = nullptr; }
     }
 
 private:
     void run() {
         const HRESULT hrCo = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         const bool need_uninit = SUCCEEDED(hrCo);
+        recognize();                       // Its COM pointers must be gone before CoUninitialize.
+        if (need_uninit) ::CoUninitialize();
+    }
 
+    void recognize() {
         CComPtr<ISpRecognizer> recognizer;
         CComPtr<ISpRecoContext> context;
         CComPtr<ISpRecoGrammar> grammar;
-        stream_ = new TapAudioStream(tap_, src_rate_);
 
         bool ok = SUCCEEDED(recognizer.CoCreateInstance(CLSID_SpInprocRecognizer));
         if (ok) ok = SUCCEEDED(recognizer->SetInput(stream_, TRUE));
@@ -185,8 +190,6 @@ private:
         }
 
         if (grammar) grammar->SetDictationState(SPRS_INACTIVE);
-        if (stream_) { stream_->Release(); stream_ = nullptr; }
-        if (need_uninit) ::CoUninitialize();
     }
 
     dsp::PreFxTap* tap_;
