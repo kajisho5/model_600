@@ -1,0 +1,36 @@
+# 本体を別プロセスにしたときの、音声の往復時間を測る（sw-audio の設計書 §10 の手順 1）。測定用ブランチでだけ動く。
+name: ipc-bench
+
+on:
+  push:
+    branches: ["bench/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: clang++ -std=c++20 -O2 -Wall -Wextra -Isrc tools/ipc_bench/ipc_bench.cpp -o ipc_bench
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /std:c++20 /O2 /EHsc /utf-8 /W4 /Isrc tools\ipc_bench\ipc_bench.cpp /Fe:ipc_bench.exe /link avrt.lib winmm.lib advapi32.lib"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Measure
+        shell: bash
+        run: ./ipc_bench 30 | tee -a "$GITHUB_STEP_SUMMARY"
