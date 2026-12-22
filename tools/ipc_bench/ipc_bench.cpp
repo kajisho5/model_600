@@ -74,6 +74,15 @@ static int engine_main(Shared* sh, std::vector<Link> links, bool high) {
     return 0;
 }
 
+static void print_row(const char* name, bool load, std::vector<double> all) {
+    std::sort(all.begin(), all.end());
+    const auto q = [&](double f) { return all[static_cast<std::size_t>(f * static_cast<double>(all.size() - 1))]; };
+    const auto over = [&](double lim) { return 100.0 * static_cast<double>(all.end() - std::upper_bound(all.begin(), all.end(), lim)) / static_cast<double>(all.size()); };
+    std::printf("| %s | %s | %zu | %.2f | %.2f | %.2f | %.2f | %.3f %% | %.3f %% |\n", name, load ? "all cores busy" : "idle", all.size(),
+                q(.5), q(.99), q(.999), all.back(), over(10.0), over(1000.0 * kFrames / kRate));
+    std::fflush(stdout);
+}
+
 static void measure(const char* self, int secs, bool high, bool load) {
     std::vector<Link> links(kFilters);
 #if defined(_WIN32)
@@ -135,12 +144,40 @@ static void measure(const char* self, int secs, bool high, bool load) {
 #endif
     std::vector<double> all;
     for (const auto& v : ms) all.insert(all.end(), v.begin(), v.end());
-    std::sort(all.begin(), all.end());
-    const auto q = [&](double f) { return all[static_cast<std::size_t>(f * static_cast<double>(all.size() - 1))]; };
-    const auto over = [&](double lim) { return 100.0 * static_cast<double>(all.end() - std::upper_bound(all.begin(), all.end(), lim)) / static_cast<double>(all.size()); };
-    std::printf("| %s | %s | %zu | %.2f | %.2f | %.2f | %.2f | %.3f %% | %.3f %% |\n", high ? (sh->priority_ok.load() == kFilters ? "high" : "high (refused)") : "normal",
-                load ? "all cores busy" : "idle", all.size(), q(.5), q(.99), q(.999), all.back(), over(10.0), over(1000.0 * kFrames / kRate));
-    std::fflush(stdout);
+    print_row(high ? (sh->priority_ok.load() == kFilters ? "high" : "high (refused)") : "normal", load, std::move(all));
+}
+
+// 比較用：今の MODEL 600 と同じく、OBS のスレッドの中で処理する。
+static void measure_in_process(int secs, bool load) {
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> burners;
+    if (load) for (unsigned i = 0; i < std::thread::hardware_concurrency(); ++i) burners.emplace_back([&] { while (!stop.load(std::memory_order_relaxed)) {} });
+    const int blocks = secs * kRate / kFrames, warmup = 20;
+    std::vector<std::vector<double>> ms(kFilters);
+    std::vector<std::thread> threads;
+    for (int i = 0; i < kFilters; ++i) threads.emplace_back([&, i] {
+        auto e = std::make_unique<dsp::Engine>(static_cast<Mode>(i % kModeCount));
+        e->prepare(static_cast<float>(kRate), kCh);
+        std::vector<float> in(kFloats), buf(kFloats);
+        for (std::size_t k = 0; k < kFloats; ++k) in[k] = 0.1f * std::sin(static_cast<float>(k) * 0.05f);
+        float* ch[kCh] = {buf.data(), buf.data() + kFrames};
+        auto next = Clock::now();
+        for (int b = 0; b < blocks + warmup; ++b) {
+            next += std::chrono::nanoseconds(1000000000LL * kFrames / kRate);
+            std::this_thread::sleep_until(next);
+            const auto t0 = Clock::now();
+            std::copy(in.begin(), in.end(), buf.begin());
+            e->process_block(ch, kCh, kFrames);
+            const double t = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+            if (b >= warmup) ms[i].push_back(t);
+        }
+    });
+    for (auto& t : threads) t.join();
+    stop = true;
+    for (auto& t : burners) t.join();
+    std::vector<double> all;
+    for (const auto& v : ms) all.insert(all.end(), v.begin(), v.end());
+    print_row("(in process, as today)", load, std::move(all));
 }
 
 int main(int argc, char** argv) {
@@ -163,6 +200,11 @@ int main(int argc, char** argv) {
     const int secs = argc > 1 ? std::max(1, std::atoi(argv[1])) : 20;
     std::printf("%d filters, %d frames (%.1f ms), %u hardware threads, %d s each\n\n", kFilters, kFrames, 1000.0 * kFrames / kRate, std::thread::hardware_concurrency(), secs);
     std::printf("| engine priority | CPU | blocks | median ms | 99 %% | 99.9 %% | max | over 10 ms | over 1 block |\n|---|---|---|---|---|---|---|---|---|\n");
-    for (bool load : {false, true}) for (bool high : {false, true}) measure(argv[0], secs, high, load);
+    for (int round = 0; round < 2; ++round) {   // 2 回測り、たまたまの揺れと区別する
+        for (bool load : {false, true}) {
+            measure_in_process(secs, load);
+            for (bool high : {false, true}) measure(argv[0], secs, high, load);
+        }
+    }
     return 0;
 }
